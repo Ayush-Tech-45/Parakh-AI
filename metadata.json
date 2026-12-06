@@ -1,0 +1,6 @@
+{
+  "name": "PARAKH AI",
+  "description": "Intelligence That Tests Intelligence. An AI-powered coding benchmark generation and validation platform transforming repositories into Harbor-compatible coding challenges.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
