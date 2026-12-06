@@ -1,4 +1,5 @@
 import type {
+  AppSettings,
   BenchmarkTask,
   ValidationRun,
   ValidationStageResult,
@@ -73,16 +74,20 @@ export function buildInitialValidationStages(): ValidationStageResult[] {
 
 export function buildSimulatedValidationResult(
   task: BenchmarkTask,
-  simulateFailure = false
+  simulateFailure = false,
+  settings?: Pick<AppSettings, 'requireNegativeTesting' | 'strictReproducibilityRuns'>
 ): ValidationRun {
-  const runId = `run-${Date.now().toString(36)}`;
+  const runId = `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
   const hasSolution = task.referenceSolution.files.length > 0;
   const hasNegativeTests = task.tests.some((t) => t.type === 'negative');
   const featureTests = task.tests.filter((t) => t.type === 'feature' || t.type === 'edge_case');
   const regressionTests = task.tests.filter((t) => t.type === 'regression');
   const negativeTests = task.tests.filter((t) => t.type === 'negative');
 
-  const negativeFailed = simulateFailure || !hasNegativeTests;
+  const requireNegative = settings?.requireNegativeTesting ?? true;
+  const reproRuns = Math.max(1, Math.min(5, Math.round(settings?.strictReproducibilityRuns ?? 2)));
+
+  const negativeFailed = simulateFailure || (requireNegative && !hasNegativeTests);
   const solutionFailed = !hasSolution;
 
   const stages: ValidationStageResult[] = [
@@ -135,13 +140,15 @@ export function buildSimulatedValidationResult(
       label: 'Negative Testing',
       description: 'Verify intentionally incorrect implementations fail relevant tests.',
       status: negativeFailed ? 'failed' : 'passed',
-      durationMs: 1190,
-      passedCount: negativeFailed ? 0 : negativeTests.length,
+      durationMs: requireNegative || hasNegativeTests ? 1190 : 120,
+      passedCount: negativeFailed ? 0 : hasNegativeTests ? negativeTests.length : 1,
       failedCount: negativeFailed ? 1 : 0,
-      details: !hasNegativeTests
-        ? 'No negative tests defined to reject faulty implementations.'
-        : simulateFailure
+      details: simulateFailure
         ? 'Simulated mutant fault was not rejected by test assertion (mutant survived).'
+        : !hasNegativeTests && requireNegative
+        ? 'No negative tests defined while Settings require negative mutant validation.'
+        : !hasNegativeTests && !requireNegative
+        ? 'No negative tests defined (gate allowed because Require Negative Testing is disabled in Settings).'
         : `Injected faulty mutant failed ${negativeTests[0].name} as required.`,
     },
     {
@@ -149,13 +156,13 @@ export function buildSimulatedValidationResult(
       label: 'Reproducibility',
       description: 'Verify consistent execution in an isolated environment.',
       status: solutionFailed || negativeFailed ? 'pending' : 'passed',
-      durationMs: solutionFailed || negativeFailed ? 0 : 880,
-      passedCount: solutionFailed || negativeFailed ? 0 : 2,
+      durationMs: solutionFailed || negativeFailed ? 0 : 440 * reproRuns,
+      passedCount: solutionFailed || negativeFailed ? 0 : reproRuns,
       failedCount: 0,
       details:
         solutionFailed || negativeFailed
           ? 'Skipped because an earlier validation stage failed.'
-          : '2/2 isolated container simulations produced identical test digests.',
+          : `${reproRuns}/${reproRuns} isolated container simulations produced identical test digests.`,
     },
   ];
 
@@ -181,16 +188,25 @@ export function buildSimulatedValidationResult(
   const failedCount = testResults.filter((t) => t.status === 'failed').length;
   const totalDuration = stages.reduce((acc, s) => acc + s.durationMs, 0);
 
+  const runnerFile =
+    task.language === 'TypeScript'
+      ? 'tests/test_outputs.test.ts'
+      : task.language === 'JavaScript'
+      ? 'tests/test_outputs.test.js'
+      : task.language === 'Go'
+      ? 'tests/outputs_test.go'
+      : 'tests/test_outputs.py';
+
   const logs: string[] = [
     `[SIMULATED EXECUTION ENGINE] Task ${task.id} · ${task.title}`,
-    `[ENV] Image: ${task.environment.baseImage} | Network: disabled | Runner: ${task.language} (Simulated)`,
+    `[ENV] Image: ${task.environment.baseImage} | Timeout: ${task.configuration.timeoutSec}s | Repro runs: ${reproRuns} | Runner: ${task.language} (Simulated)`,
     `------------------------------------------------------------------------`,
-    `[Stage 1/6] Baseline Validation: pytest tests/ -> 24 passed in 1.42s`,
+    `[Stage 1/6] Baseline Validation: 24 passed in 1.42s`,
     `[Stage 2/6] Reference Solution: ${stages[1].details}`,
     `[Stage 3/6] Feature Validation: ${stages[2].details}`,
     ...testResults
       .filter((t) => t.type === 'feature' || t.type === 'edge_case')
-      .map((t) => `   ${t.status === 'passed' ? 'PASSED' : 'FAILED'} tests/test_outputs.py::${t.name} (${t.durationMs}ms)`),
+      .map((t) => `   ${t.status === 'passed' ? 'PASSED' : 'FAILED'} ${runnerFile}::${t.name} (${t.durationMs}ms)`),
     `[Stage 4/6] Regression Validation: ${stages[3].details}`,
     `[Stage 5/6] Negative Testing: ${stages[4].details}`,
     `[Stage 6/6] Reproducibility: ${stages[5].details}`,
@@ -203,6 +219,7 @@ export function buildSimulatedValidationResult(
     taskId: task.id,
     taskTitle: task.title,
     repositoryName: task.repositoryName,
+    workspaceId: task.workspaceId,
     startedAt: new Date().toISOString(),
     durationMs: totalDuration,
     environmentLabel: `Simulated ${task.environment.baseImage} Container`,

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { CheckCircle2, RotateCcw, Save } from 'lucide-react';
 import { useParakh } from '../context/ParakhContext';
 import { CodeBlock } from '../components/CodeBlock';
@@ -6,11 +7,26 @@ import { CodeBlock } from '../components/CodeBlock';
 export function SettingsPage() {
   const { settings, updateSettings, resetDemoData } = useParakh();
   const [saved, setSaved] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+    }
     setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    savedTimerRef.current = window.setTimeout(() => {
+      setSaved(false);
+      savedTimerRef.current = null;
+    }, 2000);
   };
 
   return (
@@ -95,6 +111,10 @@ export function SettingsPage() {
           <span>Require negative mutant test gate before marking a benchmark validated</span>
         </label>
 
+        <p className="text-[11px] text-[#737B87] leading-relaxed">
+          Changes save immediately and propagate to Task Studio defaults, generated <span className="font-mono">task.toml</span> manifests, and Validation Center execution policies.
+        </p>
+
         <div className="pt-4 border-t border-[#E7EAF0] flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
@@ -126,6 +146,17 @@ export function SettingsPage() {
 }
 
 export function DocumentationPage() {
+  const { hash } = useLocation();
+
+  useEffect(() => {
+    if (!hash) return;
+    const targetId = hash.replace(/^#/, '');
+    const el = document.getElementById(targetId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [hash]);
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
@@ -148,7 +179,7 @@ export function DocumentationPage() {
   solution/
     solve.sh
   tests/
-    test_outputs.py
+    test_outputs.py   # or test_outputs.test.ts / outputs_test.go
     test.sh
   environment/
     Dockerfile
@@ -159,14 +190,35 @@ export function DocumentationPage() {
       <section id="validation-spec" className="bg-white border border-[#E7EAF0] rounded-lg p-5 space-y-2.5 text-xs text-[#4B5563]">
         <h2 className="text-sm font-bold text-[#17202A]">Validation Guarantees</h2>
         <p>
-          Generating test files does not validate a benchmark. Every task must pass Baseline Validation, Reference Solution Validation, Feature Tests, Regression Tests, Negative Testing (mutant rejection), and isolated Reproducibility before reaching Validated status.
+          Generating test files does not validate a benchmark. Every task must pass Baseline Validation, Reference Solution Validation, Feature Tests, Regression Tests, Negative Testing (mutant rejection when enabled), and isolated Reproducibility before reaching Validated status.
         </p>
       </section>
 
       <section id="github" className="bg-white border border-[#E7EAF0] rounded-lg p-5 space-y-2.5 text-xs text-[#4B5563]">
-        <h2 className="text-sm font-bold text-[#17202A]">Integrations & Simulation Boundaries</h2>
+        <h2 className="text-sm font-bold text-[#17202A]">GitHub Repository Integration</h2>
         <p>
-          Public GitHub metadata is fetched from <span className="font-mono">api.github.com</span> when reachable. Container builds, pytest execution, and Harbor runtime verification operate in a clearly labeled browser simulation when no backend runner daemon is attached.
+          Public GitHub metadata is fetched from <span className="font-mono">api.github.com</span> when reachable. When unauthenticated rate limits or offline sandboxes block API requests, Repository Explorer falls back cleanly to the simulated repository snapshot.
+        </p>
+      </section>
+
+      <section id="gemini" className="bg-white border border-[#E7EAF0] rounded-lg p-5 space-y-2.5 text-xs text-[#4B5563]">
+        <h2 className="text-sm font-bold text-[#17202A]">Gemini Benchmark Synthesis Engine</h2>
+        <p>
+          Task Studio currently operates with a local deterministic benchmark synthesizer when no server-side Gemini synthesis endpoint is attached. Live <span className="font-mono">@google/genai</span> synthesis requires server-side API proxy integration.
+        </p>
+      </section>
+
+      <section id="docker" className="bg-white border border-[#E7EAF0] rounded-lg p-5 space-y-2.5 text-xs text-[#4B5563]">
+        <h2 className="text-sm font-bold text-[#17202A]">Docker Container Runtime</h2>
+        <p>
+          Exported <span className="font-mono">environment/Dockerfile</span> recipes clone the target repository into <span className="font-mono">/app</span> and install language test dependencies. Live container image builds and isolated verification require attaching a backend Docker runner daemon.
+        </p>
+      </section>
+
+      <section id="pytest" className="bg-white border border-[#E7EAF0] rounded-lg p-5 space-y-2.5 text-xs text-[#4B5563]">
+        <h2 className="text-sm font-bold text-[#17202A]">Pytest & Language Test Runners</h2>
+        <p>
+          Harbor <span className="font-mono">tests/test.sh</span> dispatches <span className="font-mono">pytest</span> for Python tasks, <span className="font-mono">npx vitest run</span> for TypeScript/JavaScript tasks, and <span className="font-mono">go test</span> for Go tasks, writing <span className="font-mono">1</span> or <span className="font-mono">0</span> to <span className="font-mono">/logs/verifier/reward.txt</span>.
         </p>
       </section>
     </div>
@@ -174,13 +226,21 @@ export function DocumentationPage() {
 }
 
 export function SupportPage() {
+  const { supportTickets, submitSupportRequest } = useParakh();
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!subject.trim() || !message.trim()) return;
+    setSubmitted(false);
+    setErrorMsg('');
+    const res = submitSupportRequest(subject, message);
+    if (!res.ok) {
+      setErrorMsg(res.error ?? 'Failed to save support request.');
+      return;
+    }
     setSubmitted(true);
     setSubject('');
     setMessage('');
@@ -199,6 +259,11 @@ export function SupportPage() {
         {submitted && (
           <div className="p-3 rounded-md bg-[#15956B]/10 border border-[#15956B]/30 text-xs text-[#15956B] font-medium">
             Support request recorded in local workspace queue.
+          </div>
+        )}
+        {errorMsg && (
+          <div className="p-3 rounded-md bg-[#D9534F]/10 border border-[#D9534F]/30 text-xs text-[#D9534F] font-medium">
+            {errorMsg}
           </div>
         )}
         <div>
@@ -235,6 +300,33 @@ export function SupportPage() {
           Submit Request
         </button>
       </form>
+
+      {supportTickets.length > 0 && (
+        <section className="bg-white border border-[#E7EAF0] rounded-lg overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#E7EAF0] flex items-center justify-between">
+            <h2 className="text-sm font-semibold text-[#17202A]">
+              Workspace Support Queue ({supportTickets.length})
+            </h2>
+            <span className="text-[11px] font-mono text-[#737B87]">Persisted locally</span>
+          </div>
+          <div className="divide-y divide-[#E7EAF0]">
+            {supportTickets.map((ticket) => (
+              <div key={ticket.id} className="px-5 py-3.5 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#17202A]">{ticket.subject}</span>
+                  <span className="text-[11px] font-mono text-[#737B87] shrink-0">
+                    {ticket.status}
+                  </span>
+                </div>
+                <p className="text-xs text-[#4B5563] whitespace-pre-wrap">{ticket.message}</p>
+                <div className="text-[11px] font-mono text-[#737B87]">
+                  {ticket.id} · {new Date(ticket.createdAt).toLocaleString()}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -242,11 +334,26 @@ export function SupportPage() {
 export function ProfilePage() {
   const { settings, updateSettings } = useParakh();
   const [saved, setSaved] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+    }
     setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+    savedTimerRef.current = window.setTimeout(() => {
+      setSaved(false);
+      savedTimerRef.current = null;
+    }, 2000);
   };
 
   return (

@@ -196,6 +196,7 @@ export interface ValidationRun {
   taskId: string;
   taskTitle: string;
   repositoryName: string;
+  workspaceId: string;
   startedAt: string;
   durationMs: number;
   environmentLabel: string;
@@ -226,6 +227,7 @@ export interface ExportRecord {
   id: string;
   taskId: string;
   taskTitle: string;
+  workspaceId: string;
   fileName: string;
   exportedAt: string;
   sizeLabel: string;
@@ -234,6 +236,7 @@ export interface ExportRecord {
 
 export interface ActivityEvent {
   id: string;
+  workspaceId: string;
   type: 'analysis' | 'generation' | 'validation' | 'export';
   title: string;
   subtitle: string;
@@ -255,11 +258,21 @@ export interface IntegrationConfig {
 
 export interface NotificationItem {
   id: string;
+  workspaceId: string;
   title: string;
   description: string;
   timestamp: string;
   read: boolean;
   route: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  workspaceId: string;
+  subject: string;
+  message: string;
+  createdAt: string;
+  status: 'Queued (Local)';
 }
 
 export interface WorkspaceOption {

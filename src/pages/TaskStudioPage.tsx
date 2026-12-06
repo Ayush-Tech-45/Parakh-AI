@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -50,15 +50,37 @@ export function TaskStudioPage() {
   const navigate = useNavigate();
   const {
     repositories,
+    activeWorkspaceId,
+    settings,
     studioPreselect,
     setStudioPreselect,
     generateBenchmarks,
   } = useParakh();
 
-  const defaultRepo =
-    repositories.find((r) => r.id === studioPreselect?.repositoryId) ??
-    repositories.find((r) => r.status === 'Analyzed') ??
-    repositories[0];
+  const pickPreferredRepo = (
+    repos: typeof repositories,
+    preselectId?: string
+  ) => {
+    if (preselectId) {
+      const exact = repos.find((r) => r.id === preselectId);
+      if (exact) return exact;
+    }
+    const langMatch = repos.find(
+      (r) =>
+        r.status === 'Analyzed' &&
+        r.language.toLowerCase() === settings.defaultLanguage.toLowerCase()
+    );
+    return (
+      langMatch ??
+      repos.find((r) => r.status === 'Analyzed') ??
+      repos.find(
+        (r) => r.language.toLowerCase() === settings.defaultLanguage.toLowerCase()
+      ) ??
+      repos[0]
+    );
+  };
+
+  const defaultRepo = pickPreferredRepo(repositories, studioPreselect?.repositoryId);
 
   const [config, setConfig] = useState<TaskStudioConfig>({
     repositoryId: defaultRepo?.id ?? '',
@@ -74,11 +96,50 @@ export function TaskStudioPage() {
       generateFeatureTests: true,
       generateRegressionTests: true,
       includeEdgeCases: true,
-      enableNegativeTesting: true,
+      enableNegativeTesting: settings.requireNegativeTesting,
       prepareDockerEnvironment: true,
       enableHarborPackaging: true,
     },
   });
+
+  const [generating, setGenerating] = useState(false);
+  const [stageIndex, setStageIndex] = useState(-1);
+  const [generatedResults, setGeneratedResults] = useState<BenchmarkTask[]>([]);
+  const genTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (genTimerRef.current !== null) {
+        window.clearInterval(genTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setConfig((prev) => ({
+      ...prev,
+      options: {
+        ...prev.options,
+        enableNegativeTesting: settings.requireNegativeTesting,
+      },
+    }));
+  }, [settings.requireNegativeTesting]);
+
+  useEffect(() => {
+    if (genTimerRef.current !== null) {
+      window.clearInterval(genTimerRef.current);
+      genTimerRef.current = null;
+    }
+    setGenerating(false);
+    setStageIndex(-1);
+    setGeneratedResults([]);
+    const preferred = pickPreferredRepo(repositories);
+    setConfig((prev) => ({
+      ...prev,
+      repositoryId: preferred?.id ?? '',
+      selectedOpportunityId: undefined,
+    }));
+  }, [activeWorkspaceId]);
 
   useEffect(() => {
     if (studioPreselect) {
@@ -95,11 +156,25 @@ export function TaskStudioPage() {
     }
   }, [studioPreselect, setStudioPreselect]);
 
-  const selectedRepo = repositories.find((r) => r.id === config.repositoryId) ?? repositories[0];
+  useEffect(() => {
+    if (repositories.length === 0) {
+      if (config.repositoryId !== '') {
+        setConfig((prev) => ({ ...prev, repositoryId: '', selectedOpportunityId: undefined }));
+      }
+      return;
+    }
+    const stillExists = repositories.some((r) => r.id === config.repositoryId);
+    if (!stillExists) {
+      const preferred = pickPreferredRepo(repositories);
+      setConfig((prev) => ({
+        ...prev,
+        repositoryId: preferred?.id ?? '',
+        selectedOpportunityId: undefined,
+      }));
+    }
+  }, [repositories, config.repositoryId]);
 
-  const [generating, setGenerating] = useState(false);
-  const [stageIndex, setStageIndex] = useState(-1);
-  const [generatedResults, setGeneratedResults] = useState<BenchmarkTask[]>([]);
+  const selectedRepo = repositories.find((r) => r.id === config.repositoryId) ?? repositories[0];
 
   const toggleOption = (key: keyof TaskStudioConfig['options']) => {
     setConfig((prev) => ({
@@ -112,17 +187,24 @@ export function TaskStudioPage() {
     e.preventDefault();
     if (!selectedRepo || generating) return;
 
+    if (genTimerRef.current !== null) {
+      window.clearInterval(genTimerRef.current);
+    }
+
     setGenerating(true);
     setStageIndex(0);
     setGeneratedResults([]);
 
     let step = 0;
-    const interval = setInterval(() => {
+    genTimerRef.current = window.setInterval(() => {
       step += 1;
       if (step < GENERATION_STAGES.length) {
         setStageIndex(step);
       } else {
-        clearInterval(interval);
+        if (genTimerRef.current !== null) {
+          window.clearInterval(genTimerRef.current);
+          genTimerRef.current = null;
+        }
         const created = generateBenchmarks({
           ...config,
           repositoryId: selectedRepo.id,
@@ -160,6 +242,7 @@ export function TaskStudioPage() {
               <select
                 id="studio-repo"
                 value={config.repositoryId}
+                disabled={repositories.length === 0}
                 onChange={(e) =>
                   setConfig((prev) => ({
                     ...prev,
@@ -169,11 +252,15 @@ export function TaskStudioPage() {
                 }
                 className="w-full h-9 px-3 text-xs bg-[#F7F8FA] border border-[#E7EAF0] rounded-md text-[#17202A] focus:outline-none focus:border-[#3156D8]"
               >
-                {repositories.map((repo) => (
-                  <option key={repo.id} value={repo.id}>
-                    {repo.fullName} ({repo.language}) — {repo.status}
-                  </option>
-                ))}
+                {repositories.length === 0 ? (
+                  <option value="">No repositories in active workspace</option>
+                ) : (
+                  repositories.map((repo) => (
+                    <option key={repo.id} value={repo.id}>
+                      {repo.fullName} ({repo.language}) — {repo.status}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -384,8 +471,19 @@ export function TaskStudioPage() {
               <span>{generating ? 'Synthesizing Benchmarks...' : 'Generate Benchmarks'}</span>
             </button>
             <p className="text-[11px] text-[#737B87] leading-relaxed">
-              Generated benchmarks enter <span className="font-medium text-[#17202A]">Pending Validation</span> until executed in Validation Center.
+              Defaults from Settings: <span className="font-mono text-[#17202A]">{settings.defaultBaseImage}</span> ·{' '}
+              <span className="font-mono text-[#17202A]">{settings.defaultTimeoutSec}s</span> · Author{' '}
+              <span className="font-medium text-[#17202A]">{settings.profileName || 'PARAKH AI'}</span>.
             </p>
+            {repositories.length === 0 && (
+              <p className="text-[11px] text-[#D9534F]">
+                No connected repositories in this workspace.{' '}
+                <Link to="/repositories" className="text-[#3156D8] underline">
+                  Connect one first
+                </Link>
+                .
+              </p>
+            )}
           </div>
         </div>
       </form>

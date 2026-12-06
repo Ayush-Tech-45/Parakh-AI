@@ -1,5 +1,10 @@
 import JSZip from 'jszip';
 import type { BenchmarkTask } from '../types/parakh';
+import {
+  buildHarborSolveScript,
+  buildHarborTestScript,
+  getLanguageTestConfig,
+} from '../utils/benchmarkLogic';
 
 export interface HarborPackageFile {
   path: string;
@@ -10,18 +15,25 @@ export interface HarborPackageFile {
 }
 
 export function buildHarborPackageFiles(task: BenchmarkTask): HarborPackageFile[] {
-  const testOutputsPy = task.tests
+  const testCfg = getLanguageTestConfig(task.language);
+  const testOutputsContent = task.tests
     .map(
       (t) =>
-        `# [${t.type.toUpperCase()}] ${t.description}\n${t.code}\n`
+        `${testCfg.commentPrefix} [${t.type.toUpperCase()}] ${t.description}\n${t.code}\n`
     )
     .join('\n');
 
-  const testSh = `#!/usr/bin/env bash
-set -euo pipefail
-
-pytest -v --tb=short tests/test_outputs.py
-`;
+  const testSh = buildHarborTestScript(task.language);
+  const rawSolve = task.referenceSolution.solveScript.trim();
+  const solveHasApply =
+    rawSolve.includes('TARGET_DIR') ||
+    rawSolve.includes('/app') ||
+    rawSolve.includes('cp ') ||
+    rawSolve.includes('patch ') ||
+    rawSolve.includes('git apply');
+  const solveSh = solveHasApply
+    ? task.referenceSolution.solveScript
+    : buildHarborSolveScript(task.language);
 
   const files: HarborPackageFile[] = [
     {
@@ -35,7 +47,7 @@ pytest -v --tb=short tests/test_outputs.py
       path: `${task.id}/solution/solve.sh`,
       name: 'solve.sh',
       folder: 'solution/',
-      content: task.referenceSolution.solveScript,
+      content: solveSh,
       language: 'bash',
     },
     ...task.referenceSolution.files.map((f) => ({
@@ -46,11 +58,11 @@ pytest -v --tb=short tests/test_outputs.py
       language: task.referenceSolution.language,
     })),
     {
-      path: `${task.id}/tests/test_outputs.py`,
-      name: 'test_outputs.py',
+      path: `${task.id}/tests/${testCfg.testFileName}`,
+      name: testCfg.testFileName,
       folder: 'tests/',
-      content: testOutputsPy,
-      language: task.language.toLowerCase(),
+      content: testOutputsContent,
+      language: testCfg.testFileLanguage,
     },
     {
       path: `${task.id}/tests/test.sh`,
@@ -78,9 +90,11 @@ pytest -v --tb=short tests/test_outputs.py
   return files;
 }
 
-export async function exportHarborPackageZip(
-  task: BenchmarkTask
-): Promise<{ fileName: string; sizeLabel: string }> {
+export async function createHarborZipArchive(task: BenchmarkTask): Promise<{
+  zip: JSZip;
+  files: HarborPackageFile[];
+  fileName: string;
+}> {
   const zip = new JSZip();
   const files = buildHarborPackageFiles(task);
 
@@ -88,8 +102,18 @@ export async function exportHarborPackageZip(
     zip.file(file.path, file.content);
   }
 
+  return {
+    zip,
+    files,
+    fileName: `${task.id}-harbor.zip`,
+  };
+}
+
+export async function exportHarborPackageZip(
+  task: BenchmarkTask
+): Promise<{ fileName: string; sizeLabel: string }> {
+  const { zip, fileName } = await createHarborZipArchive(task);
   const blob = await zip.generateAsync({ type: 'blob' });
-  const fileName = `${task.id}-harbor.zip`;
   const sizeKb = (blob.size / 1024).toFixed(1);
 
   const url = URL.createObjectURL(blob);

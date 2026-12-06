@@ -231,45 +231,56 @@ export function OverviewPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E7EAF0] text-xs">
-                {repositories.map((repo) => {
-                  const taskCount = tasks.filter((t) => t.repositoryId === repo.id).length;
-                  return (
-                    <tr key={repo.id} className="hover:bg-[#F7F8FA]/80 transition-colors">
-                      <td className="py-3 px-5">
-                        <Link
-                          to="/repositories"
-                          className="font-semibold text-[#17202A] hover:text-[#3156D8] flex items-center gap-2"
-                        >
-                          <GitBranch className="w-3.5 h-3.5 text-[#737B87] shrink-0" />
-                          <span>{repo.fullName}</span>
-                        </Link>
-                      </td>
-                      <td className="py-3 px-4 text-[#4B5563]">{repo.language}</td>
-                      <td className="py-3 px-4 text-[#737B87] tabular-nums">
-                        {formatShortDate(repo.lastAnalyzedAt)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-medium text-[#17202A] tabular-nums">
-                        {taskCount}
-                      </td>
-                      <td className="py-3 px-5">
-                        <span
-                          className={`inline-flex items-center gap-1.5 font-medium ${
-                            repo.status === 'Analyzed'
-                              ? 'text-[#15956B]'
-                              : 'text-[#3156D8]'
-                          }`}
-                        >
-                          {repo.status === 'Analyzed' ? (
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          ) : (
-                            <Clock className="w-3.5 h-3.5" />
-                          )}
-                          <span>{repo.status}</span>
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {repositories.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 px-5 text-center text-xs text-[#737B87]">
+                      No repositories connected in this workspace yet.{' '}
+                      <Link to="/repositories" className="text-[#3156D8] font-medium hover:underline">
+                        Connect a repository
+                      </Link>
+                    </td>
+                  </tr>
+                ) : (
+                  repositories.map((repo) => {
+                    const taskCount = tasks.filter((t) => t.repositoryId === repo.id).length;
+                    return (
+                      <tr key={repo.id} className="hover:bg-[#F7F8FA]/80 transition-colors">
+                        <td className="py-3 px-5">
+                          <Link
+                            to="/repositories"
+                            className="font-semibold text-[#17202A] hover:text-[#3156D8] flex items-center gap-2"
+                          >
+                            <GitBranch className="w-3.5 h-3.5 text-[#737B87] shrink-0" />
+                            <span>{repo.fullName}</span>
+                          </Link>
+                        </td>
+                        <td className="py-3 px-4 text-[#4B5563]">{repo.language}</td>
+                        <td className="py-3 px-4 text-[#737B87] tabular-nums">
+                          {formatShortDate(repo.lastAnalyzedAt)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-medium text-[#17202A] tabular-nums">
+                          {taskCount}
+                        </td>
+                        <td className="py-3 px-5">
+                          <span
+                            className={`inline-flex items-center gap-1.5 font-medium ${
+                              repo.status === 'Analyzed'
+                                ? 'text-[#15956B]'
+                                : 'text-[#3156D8]'
+                            }`}
+                          >
+                            {repo.status === 'Analyzed' ? (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            ) : (
+                              <Clock className="w-3.5 h-3.5" />
+                            )}
+                            <span>{repo.status}</span>
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
@@ -378,34 +389,40 @@ export function OverviewPage() {
         </div>
 
         <div className="divide-y divide-[#E7EAF0]">
-          {activities.slice(0, 6).map((act) => (
-            <Link
-              key={act.id}
-              to={act.targetRoute}
-              className="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-[#F7F8FA] transition-colors"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <span className="shrink-0 text-[#737B87]">
-                  {act.status === 'success' ? (
-                    <CheckCircle2 className="w-4 h-4 text-[#15956B]" />
-                  ) : act.status === 'danger' ? (
-                    <XCircle className="w-4 h-4 text-[#D9534F]" />
-                  ) : (
-                    <Layers className="w-4 h-4 text-[#3156D8]" />
-                  )}
-                </span>
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#17202A] truncate">
-                    {act.title}
+          {activities.length === 0 ? (
+            <div className="px-5 py-6 text-center text-xs text-[#737B87]">
+              No activity recorded in this workspace yet.
+            </div>
+          ) : (
+            activities.slice(0, 6).map((act) => (
+              <Link
+                key={act.id}
+                to={act.targetRoute}
+                className="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-[#F7F8FA] transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="shrink-0 text-[#737B87]">
+                    {act.status === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 text-[#15956B]" />
+                    ) : act.status === 'danger' ? (
+                      <XCircle className="w-4 h-4 text-[#D9534F]" />
+                    ) : (
+                      <Layers className="w-4 h-4 text-[#3156D8]" />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#17202A] truncate">
+                      {act.title}
+                    </div>
+                    <div className="text-xs text-[#737B87] truncate mt-0.5">{act.subtitle}</div>
                   </div>
-                  <div className="text-xs text-[#737B87] truncate mt-0.5">{act.subtitle}</div>
                 </div>
-              </div>
-              <span className="text-[11px] text-[#737B87] tabular-nums shrink-0">
-                {formatShortDate(act.timestamp)}
-              </span>
-            </Link>
-          ))}
+                <span className="text-[11px] text-[#737B87] tabular-nums shrink-0">
+                  {formatShortDate(act.timestamp)}
+                </span>
+              </Link>
+            ))
+          )}
         </div>
       </section>
     </div>

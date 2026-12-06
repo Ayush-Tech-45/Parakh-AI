@@ -303,27 +303,33 @@ export function TopBar({ onOpenMobileMenu }: TopBarProps) {
                 </button>
               </div>
               <div className="divide-y divide-[#E7EAF0] max-h-72 overflow-y-auto">
-                {notifications.map((n) => (
-                  <button
-                    key={n.id}
-                    type="button"
-                    onClick={() => {
-                      navigate(n.route);
-                      setNotifOpen(false);
-                    }}
-                    className={`w-full text-left px-3.5 py-2.5 hover:bg-[#F7F8FA] transition-colors ${
-                      !n.read ? 'bg-[#EEF2FD]/35' : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[#17202A]">{n.title}</span>
-                      <span className="text-[11px] text-[#737B87] shrink-0">{n.timestamp}</span>
-                    </div>
-                    <p className="text-[11px] text-[#737B87] mt-0.5 line-clamp-2">
-                      {n.description}
-                    </p>
-                  </button>
-                ))}
+                {notifications.length === 0 ? (
+                  <div className="px-3.5 py-4 text-center text-xs text-[#737B87]">
+                    No notifications in this workspace.
+                  </div>
+                ) : (
+                  notifications.map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={() => {
+                        navigate(n.route);
+                        setNotifOpen(false);
+                      }}
+                      className={`w-full text-left px-3.5 py-2.5 hover:bg-[#F7F8FA] transition-colors ${
+                        !n.read ? 'bg-[#EEF2FD]/35' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[#17202A]">{n.title}</span>
+                        <span className="text-[11px] text-[#737B87] shrink-0">{n.timestamp}</span>
+                      </div>
+                      <p className="text-[11px] text-[#737B87] mt-0.5 line-clamp-2">
+                        {n.description}
+                      </p>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
           )}

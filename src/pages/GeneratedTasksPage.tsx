@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -25,7 +25,7 @@ type DetailTab =
 export function GeneratedTasksPage() {
   const { taskId } = useParams<{ taskId?: string }>();
   const navigate = useNavigate();
-  const { tasks, updateTask } = useParakh();
+  const { tasks, settings, updateTask } = useParakh();
 
   const [selectedId, setSelectedId] = useState<string>(taskId ?? tasks[0]?.id ?? '');
   const [activeTab, setActiveTab] = useState<DetailTab>('overview');
@@ -37,11 +37,23 @@ export function GeneratedTasksPage() {
   const [editInstruction, setEditInstruction] = useState('');
   const [editSolutionCode, setEditSolutionCode] = useState('');
   const [regenerating, setRegenerating] = useState(false);
+  const regenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (taskId) {
+    return () => {
+      if (regenTimerRef.current) {
+        clearTimeout(regenTimerRef.current);
+        regenTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (taskId && tasks.some((t) => t.id === taskId)) {
       setSelectedId(taskId);
-    } else if (!selectedId && tasks.length > 0) {
+    } else if (tasks.length === 0) {
+      setSelectedId('');
+    } else if (!tasks.some((t) => t.id === selectedId)) {
       setSelectedId(tasks[0].id);
     }
   }, [taskId, tasks, selectedId]);
@@ -112,6 +124,7 @@ export function GeneratedTasksPage() {
             harborVersion: prev.configuration.harborVersion,
             author: prev.configuration.author,
             tags: prev.configuration.tags,
+            requireNegativeCheck: settings.requireNegativeTesting,
           }),
         },
       };
@@ -120,9 +133,14 @@ export function GeneratedTasksPage() {
   };
 
   const handleRegenerate = () => {
+    if (regenTimerRef.current) {
+      clearTimeout(regenTimerRef.current);
+    }
     setRegenerating(true);
-    setTimeout(() => {
-      updateTask(activeTask.id, (prev) => ({
+    const targetId = activeTask.id;
+    regenTimerRef.current = setTimeout(() => {
+      regenTimerRef.current = null;
+      updateTask(targetId, (prev) => ({
         ...prev,
         createdAt: new Date().toISOString(),
         validationStatus: 'pending',

@@ -69,26 +69,32 @@ export function ReportsAnalyticsPage() {
             Benchmarks grouped by primary repository language
           </p>
           <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={data.languageDistribution}
-                  dataKey="count"
-                  nameKey="name"
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={52}
-                  outerRadius={86}
-                  paddingAngle={3}
-                  label={({ name, value }) => `${name}: ${value}`}
-                >
-                  {data.languageDistribution.map((entry, idx) => (
-                    <Cell key={entry.name} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip />
-              </PieChart>
-            </ResponsiveContainer>
+            {data.languageDistribution.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-[#737B87]">
+                No benchmarks in this workspace yet.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={data.languageDistribution}
+                    dataKey="count"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={52}
+                    outerRadius={86}
+                    paddingAngle={3}
+                    label={({ name, value }) => `${name}: ${value}`}
+                  >
+                    {data.languageDistribution.map((entry, idx) => (
+                      <Cell key={entry.name} fill={CHART_COLORS[idx % CHART_COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </section>
 
@@ -121,24 +127,30 @@ export function ReportsAnalyticsPage() {
             Generated benchmark volume by engineering domain
           </p>
           <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={data.categoryDistribution}
-                layout="vertical"
-                margin={{ top: 8, right: 20, left: 10, bottom: 0 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E7EAF0" horizontal={false} />
-                <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: '#737B87' }} />
-                <YAxis
-                  type="category"
-                  dataKey="name"
-                  width={152}
-                  tick={{ fontSize: 11, fill: '#17202A' }}
-                />
-                <Tooltip />
-                <Bar dataKey="count" fill="#5877E8" radius={[0, 4, 4, 0]} maxBarSize={24} />
-              </BarChart>
-            </ResponsiveContainer>
+            {data.categoryDistribution.length === 0 ? (
+              <div className="h-full flex items-center justify-center text-xs text-[#737B87]">
+                No task category data in this workspace yet.
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={data.categoryDistribution}
+                  layout="vertical"
+                  margin={{ top: 8, right: 20, left: 10, bottom: 0 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E7EAF0" horizontal={false} />
+                  <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11, fill: '#737B87' }} />
+                  <YAxis
+                    type="category"
+                    dataKey="name"
+                    width={152}
+                    tick={{ fontSize: 11, fill: '#17202A' }}
+                  />
+                  <Tooltip />
+                  <Bar dataKey="count" fill="#5877E8" radius={[0, 4, 4, 0]} maxBarSize={24} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </section>
 

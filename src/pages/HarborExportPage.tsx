@@ -27,8 +27,15 @@ export function HarborExportPage() {
   useEffect(() => {
     if (taskId && tasks.some((t) => t.id === taskId)) {
       setSelectedTaskId(taskId);
+      setSelectedFileIndex(0);
+    } else if (tasks.length === 0) {
+      setSelectedTaskId('');
+      setSelectedFileIndex(0);
+    } else if (!tasks.some((t) => t.id === selectedTaskId)) {
+      setSelectedTaskId(tasks[0].id);
+      setSelectedFileIndex(0);
     }
-  }, [taskId, tasks]);
+  }, [taskId, tasks, selectedTaskId]);
 
   const activeTask = tasks.find((t) => t.id === selectedTaskId) ?? tasks[0];
 

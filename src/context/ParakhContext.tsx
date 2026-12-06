@@ -22,11 +22,12 @@ import type {
   IntegrationConfig,
   NotificationItem,
   RepositoryRecord,
+  SupportTicket,
   TaskStudioConfig,
   ValidationRun,
   WorkspaceOption,
 } from '../types/parakh';
-import { generateTaskId } from '../utils/benchmarkLogic';
+import { filterByWorkspace, generateTaskId } from '../utils/benchmarkLogic';
 
 const STORAGE_KEY = 'parakh_ai_workspace_v1';
 
@@ -38,8 +39,88 @@ interface PersistedState {
   activities: ActivityEvent[];
   integrations: IntegrationConfig[];
   notifications: NotificationItem[];
+  supportTickets: SupportTicket[];
   settings: AppSettings;
   activeWorkspaceId: string;
+}
+
+function hydratePersistedState(parsed: Partial<PersistedState>): PersistedState {
+  const repositories = (parsed.repositories ?? INITIAL_REPOSITORIES).map((r) => ({
+    ...r,
+    workspaceId: r.workspaceId || 'ws-core',
+  }));
+  const repoWsMap = new Map(repositories.map((r) => [r.id, r.workspaceId]));
+
+  const tasks = (parsed.tasks ?? INITIAL_TASKS).map((t) => ({
+    ...t,
+    workspaceId: t.workspaceId || repoWsMap.get(t.repositoryId) || 'ws-core',
+  }));
+  const taskWsMap = new Map(tasks.map((t) => [t.id, t.workspaceId]));
+
+  const validationRuns = (parsed.validationRuns ?? INITIAL_VALIDATION_RUNS).map((run) => ({
+    ...run,
+    workspaceId: run.workspaceId || taskWsMap.get(run.taskId) || 'ws-core',
+  }));
+
+  const exports = (parsed.exports ?? INITIAL_EXPORTS).map((exp) => ({
+    ...exp,
+    workspaceId: exp.workspaceId || taskWsMap.get(exp.taskId) || 'ws-core',
+  }));
+
+  const activities = (parsed.activities ?? INITIAL_ACTIVITIES).map((act) => ({
+    ...act,
+    workspaceId:
+      act.workspaceId ||
+      (act.title.includes('JWT Revocation') || act.subtitle.includes('edge-auth-gateway')
+        ? 'ws-sec'
+        : 'ws-core'),
+  }));
+
+  const notifications = (parsed.notifications ?? INITIAL_NOTIFICATIONS).map((n) => ({
+    ...n,
+    workspaceId:
+      n.workspaceId ||
+      (n.description.includes('prk-gateway-revoke-01') || n.title.includes('JWT')
+        ? 'ws-sec'
+        : 'ws-core'),
+  }));
+
+  const supportTickets = (parsed.supportTickets ?? []).map((ticket) => ({
+    ...ticket,
+    workspaceId: ticket.workspaceId || 'ws-core',
+  }));
+
+  const storedIntegrations = new Map(
+    (parsed.integrations ?? []).map((item) => [item.id, item])
+  );
+  const integrations = INITIAL_INTEGRATIONS.map((base) => {
+    const saved = storedIntegrations.get(base.id);
+    if (!saved) return base;
+    return {
+      ...base,
+      ...saved,
+      settings: { ...base.settings, ...(saved.settings ?? {}) },
+    };
+  });
+
+  const validWorkspaceIds = new Set(INITIAL_WORKSPACES.map((w) => w.id));
+  const activeWorkspaceId =
+    parsed.activeWorkspaceId && validWorkspaceIds.has(parsed.activeWorkspaceId)
+      ? parsed.activeWorkspaceId
+      : 'ws-core';
+
+  return {
+    repositories,
+    tasks,
+    validationRuns,
+    exports,
+    activities,
+    integrations,
+    notifications,
+    supportTickets,
+    settings: { ...INITIAL_SETTINGS, ...(parsed.settings ?? {}) },
+    activeWorkspaceId,
+  };
 }
 
 function loadPersistedState(): PersistedState {
@@ -47,32 +128,12 @@ function loadPersistedState(): PersistedState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
-      return {
-        repositories: parsed.repositories ?? INITIAL_REPOSITORIES,
-        tasks: parsed.tasks ?? INITIAL_TASKS,
-        validationRuns: parsed.validationRuns ?? INITIAL_VALIDATION_RUNS,
-        exports: parsed.exports ?? INITIAL_EXPORTS,
-        activities: parsed.activities ?? INITIAL_ACTIVITIES,
-        integrations: parsed.integrations ?? INITIAL_INTEGRATIONS,
-        notifications: parsed.notifications ?? INITIAL_NOTIFICATIONS,
-        settings: { ...INITIAL_SETTINGS, ...(parsed.settings ?? {}) },
-        activeWorkspaceId: parsed.activeWorkspaceId ?? 'ws-core',
-      };
+      return hydratePersistedState(parsed);
     }
   } catch {
     // Fallback to initial seed data
   }
-  return {
-    repositories: INITIAL_REPOSITORIES,
-    tasks: INITIAL_TASKS,
-    validationRuns: INITIAL_VALIDATION_RUNS,
-    exports: INITIAL_EXPORTS,
-    activities: INITIAL_ACTIVITIES,
-    integrations: INITIAL_INTEGRATIONS,
-    notifications: INITIAL_NOTIFICATIONS,
-    settings: INITIAL_SETTINGS,
-    activeWorkspaceId: 'ws-core',
-  };
+  return hydratePersistedState({});
 }
 
 interface StudioPreselect {
@@ -91,6 +152,7 @@ interface ParakhContextValue {
   activities: ActivityEvent[];
   integrations: IntegrationConfig[];
   notifications: NotificationItem[];
+  supportTickets: SupportTicket[];
   workspaces: WorkspaceOption[];
   activeWorkspaceId: string;
   settings: AppSettings;
@@ -108,6 +170,10 @@ interface ParakhContextValue {
   updateIntegration: (id: IntegrationConfig['id'], patch: Partial<IntegrationConfig>) => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
   markAllNotificationsRead: () => void;
+  submitSupportRequest: (
+    subject: string,
+    message: string
+  ) => { ok: boolean; ticket?: SupportTicket; error?: string };
   resetDemoData: () => void;
 }
 
@@ -134,23 +200,28 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
       id: `act-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: new Date().toISOString(),
     },
-    ...prev.activities.slice(0, 24),
+    ...prev.activities.slice(0, 49),
   ];
 
   const setActiveWorkspaceId = (id: string) => {
+    setStudioPreselect(null);
     setState((prev) => ({ ...prev, activeWorkspaceId: id }));
   };
 
   const connectRepository = async (url: string) => {
-    const result = await connectGitHubRepository(url, state.activeWorkspaceId);
+    const targetWorkspaceId = state.activeWorkspaceId;
+    const result = await connectGitHubRepository(url, targetWorkspaceId);
     setState((prev) => {
-      const exists = prev.repositories.some(
-        (r) => r.fullName.toLowerCase() === result.repository.fullName.toLowerCase()
+      const existsInWorkspace = prev.repositories.some(
+        (r) =>
+          r.workspaceId === targetWorkspaceId &&
+          r.fullName.toLowerCase() === result.repository.fullName.toLowerCase()
       );
-      const nextRepos = exists
+      const nextRepos = existsInWorkspace
         ? prev.repositories.map((r) =>
+            r.workspaceId === targetWorkspaceId &&
             r.fullName.toLowerCase() === result.repository.fullName.toLowerCase()
-              ? { ...result.repository, id: r.id }
+              ? { ...result.repository, id: r.id, workspaceId: targetWorkspaceId }
               : r
           )
         : [result.repository, ...prev.repositories];
@@ -159,6 +230,7 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         repositories: nextRepos,
         activities: addActivity(prev, {
+          workspaceId: targetWorkspaceId,
           type: 'analysis',
           title: `Connected repository ${result.repository.fullName}`,
           subtitle: `${result.repository.language} · Ready for repository analysis`,
@@ -187,6 +259,7 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
         repositories: nextRepos,
         activities: target
           ? addActivity(prev, {
+              workspaceId: target.workspaceId,
               type: 'analysis',
               title: `Analyzed ${target.fullName}`,
               subtitle: `Detected ${target.existingFeatures.length} existing features & ${target.featureOpportunities.length} opportunities`,
@@ -199,13 +272,16 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
   };
 
   const generateBenchmarks = (config: TaskStudioConfig): BenchmarkTask[] => {
-    const repo = state.repositories.find((r) => r.id === config.repositoryId);
+    const repo = state.repositories.find(
+      (r) => r.id === config.repositoryId && r.workspaceId === state.activeWorkspaceId
+    );
     if (!repo) return [];
-    const generated = synthesizeBenchmarks(repo, config, state.tasks);
+    const generated = synthesizeBenchmarks(repo, config, state.tasks, state.settings);
     setState((prev) => ({
       ...prev,
       tasks: [...generated, ...prev.tasks],
       activities: addActivity(prev, {
+        workspaceId: repo.workspaceId,
         type: 'generation',
         title:
           generated.length === 1
@@ -218,6 +294,7 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
       notifications: [
         {
           id: `notif-${Date.now().toString(36)}`,
+          workspaceId: repo.workspaceId,
           title: `${generated.length} Benchmark Task(s) Generated`,
           description: `${generated[0]?.title ?? 'Task'} awaits validation in Validation Center.`,
           timestamp: 'Just now',
@@ -238,7 +315,9 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
   };
 
   const duplicateTask = (taskId: string): BenchmarkTask | null => {
-    const source = state.tasks.find((t) => t.id === taskId);
+    const source = state.tasks.find(
+      (t) => t.id === taskId && t.workspaceId === state.activeWorkspaceId
+    );
     if (!source) return null;
     const newId = generateTaskId(
       `${source.title} Copy`,
@@ -262,6 +341,7 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       tasks: [cloned, ...prev.tasks],
       activities: addActivity(prev, {
+        workspaceId: source.workspaceId,
         type: 'generation',
         title: `Duplicated ${source.id} -> ${newId}`,
         subtitle: 'Reset to pending validation',
@@ -275,7 +355,9 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
   const deleteTask = (taskId: string) => {
     setState((prev) => ({
       ...prev,
-      tasks: prev.tasks.filter((t) => t.id !== taskId),
+      tasks: prev.tasks.filter(
+        (t) => !(t.id === taskId && t.workspaceId === prev.activeWorkspaceId)
+      ),
     }));
   };
 
@@ -283,9 +365,11 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
     taskId: string,
     simulateFailure = false
   ): ValidationRun | null => {
-    const task = state.tasks.find((t) => t.id === taskId);
+    const task = state.tasks.find(
+      (t) => t.id === taskId && t.workspaceId === state.activeWorkspaceId
+    );
     if (!task) return null;
-    const run = buildSimulatedValidationResult(task, simulateFailure);
+    const run = buildSimulatedValidationResult(task, simulateFailure, state.settings);
     setState((prev) => ({
       ...prev,
       validationRuns: [run, ...prev.validationRuns],
@@ -300,6 +384,7 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
           : t
       ),
       activities: addActivity(prev, {
+        workspaceId: task.workspaceId,
         type: 'validation',
         title: `${run.overallStatus === 'passed' ? 'Validated' : 'Failed validation'}: ${task.title}`,
         subtitle: `${run.passedTests} passed, ${run.failedTests} failed (Simulated)`,
@@ -311,13 +396,16 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
   };
 
   const exportTaskHarborZip = async (taskId: string): Promise<ExportRecord | null> => {
-    const task = state.tasks.find((t) => t.id === taskId);
+    const task = state.tasks.find(
+      (t) => t.id === taskId && t.workspaceId === state.activeWorkspaceId
+    );
     if (!task) return null;
     const { fileName, sizeLabel } = await exportHarborPackageZip(task);
     const record: ExportRecord = {
       id: `exp-${Date.now().toString(36)}`,
       taskId: task.id,
       taskTitle: task.title,
+      workspaceId: task.workspaceId,
       fileName,
       exportedAt: new Date().toISOString(),
       sizeLabel,
@@ -329,6 +417,7 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       exports: [record, ...prev.exports],
       activities: addActivity(prev, {
+        workspaceId: task.workspaceId,
         type: 'export',
         title: `Exported Harbor ZIP ${fileName}`,
         subtitle: `${record.compatibilityStatus} · ${sizeLabel}`,
@@ -361,34 +450,101 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
   const markAllNotificationsRead = () => {
     setState((prev) => ({
       ...prev,
-      notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+      notifications: prev.notifications.map((n) =>
+        n.workspaceId === prev.activeWorkspaceId ? { ...n, read: true } : n
+      ),
     }));
   };
 
-  const resetDemoData = () => {
-    const fresh: PersistedState = {
-      repositories: INITIAL_REPOSITORIES,
-      tasks: INITIAL_TASKS,
-      validationRuns: INITIAL_VALIDATION_RUNS,
-      exports: INITIAL_EXPORTS,
-      activities: INITIAL_ACTIVITIES,
-      integrations: INITIAL_INTEGRATIONS,
-      notifications: INITIAL_NOTIFICATIONS,
-      settings: INITIAL_SETTINGS,
-      activeWorkspaceId: 'ws-core',
+  const submitSupportRequest = (
+    subject: string,
+    message: string
+  ): { ok: boolean; ticket?: SupportTicket; error?: string } => {
+    const cleanSubject = subject.trim();
+    const cleanMessage = message.trim();
+    if (!cleanSubject || !cleanMessage) {
+      return { ok: false, error: 'Subject and details are required.' };
+    }
+
+    const ticket: SupportTicket = {
+      id: `sup-${Date.now().toString(36)}`,
+      workspaceId: state.activeWorkspaceId,
+      subject: cleanSubject,
+      message: cleanMessage,
+      createdAt: new Date().toISOString(),
+      status: 'Queued (Local)',
     };
-    setState(fresh);
+
+    const nextState: PersistedState = {
+      ...state,
+      supportTickets: [ticket, ...state.supportTickets],
+      activities: addActivity(state, {
+        workspaceId: state.activeWorkspaceId,
+        type: 'analysis',
+        title: `Support request logged: ${cleanSubject}`,
+        subtitle: 'Stored in workspace support queue',
+        status: 'info',
+        targetRoute: '/support',
+      }),
+    };
+
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+      const verifiedRaw = localStorage.getItem(STORAGE_KEY);
+      if (!verifiedRaw) {
+        return { ok: false, error: 'Unable to verify local storage persistence.' };
+      }
+      setState(nextState);
+      return { ok: true, ticket };
+    } catch {
+      return { ok: false, error: 'Failed to persist support request to local storage.' };
+    }
   };
+
+  const resetDemoData = () => {
+    setStudioPreselect(null);
+    setState(hydratePersistedState({}));
+  };
+
+  const workspaceRepositories = useMemo(
+    () => filterByWorkspace(state.repositories, state.activeWorkspaceId),
+    [state.repositories, state.activeWorkspaceId]
+  );
+  const workspaceTasks = useMemo(
+    () => filterByWorkspace(state.tasks, state.activeWorkspaceId),
+    [state.tasks, state.activeWorkspaceId]
+  );
+  const workspaceRuns = useMemo(
+    () => filterByWorkspace(state.validationRuns, state.activeWorkspaceId),
+    [state.validationRuns, state.activeWorkspaceId]
+  );
+  const workspaceExports = useMemo(
+    () => filterByWorkspace(state.exports, state.activeWorkspaceId),
+    [state.exports, state.activeWorkspaceId]
+  );
+  const workspaceActivities = useMemo(
+    () => filterByWorkspace(state.activities, state.activeWorkspaceId),
+    [state.activities, state.activeWorkspaceId]
+  );
+  const workspaceNotifications = useMemo(
+    () => filterByWorkspace(state.notifications, state.activeWorkspaceId),
+    [state.notifications, state.activeWorkspaceId]
+  );
+  const workspaceSupportTickets = useMemo(
+    () => filterByWorkspace(state.supportTickets, state.activeWorkspaceId),
+    [state.supportTickets, state.activeWorkspaceId]
+  );
 
   const value = useMemo<ParakhContextValue>(
     () => ({
-      repositories: state.repositories,
-      tasks: state.tasks,
-      validationRuns: state.validationRuns,
-      exports: state.exports,
-      activities: state.activities,
+      repositories: workspaceRepositories,
+      tasks: workspaceTasks,
+      validationRuns: workspaceRuns,
+      exports: workspaceExports,
+      activities: workspaceActivities,
       integrations: state.integrations,
-      notifications: state.notifications,
+      notifications: workspaceNotifications,
+      supportTickets: workspaceSupportTickets,
       workspaces: INITIAL_WORKSPACES,
       activeWorkspaceId: state.activeWorkspaceId,
       settings: state.settings,
@@ -406,9 +562,22 @@ export function ParakhProvider({ children }: { children: React.ReactNode }) {
       updateIntegration,
       updateSettings,
       markAllNotificationsRead,
+      submitSupportRequest,
       resetDemoData,
     }),
-    [state, studioPreselect]
+    [
+      workspaceRepositories,
+      workspaceTasks,
+      workspaceRuns,
+      workspaceExports,
+      workspaceActivities,
+      state.integrations,
+      workspaceNotifications,
+      workspaceSupportTickets,
+      state.activeWorkspaceId,
+      state.settings,
+      studioPreselect,
+    ]
   );
 
   return <ParakhContext.Provider value={value}>{children}</ParakhContext.Provider>;

@@ -1,4 +1,5 @@
 import type {
+  AppSettings,
   BenchmarkTask,
   HarborPackageValidation,
   RepositoryRecord,
@@ -8,6 +9,13 @@ import type {
   ValidationStageResult,
   ValidationStatus,
 } from '../types/parakh';
+
+export function filterByWorkspace<T extends { workspaceId: string }>(
+  items: T[],
+  activeWorkspaceId: string
+): T[] {
+  return items.filter((item) => item.workspaceId === activeWorkspaceId);
+}
 
 export function slugify(input: string): string {
   return input
@@ -32,6 +40,198 @@ export function generateTaskId(title: string, existingIds: string[]): string {
   return candidate;
 }
 
+export function resolveBaseImage(
+  repoLanguage: string,
+  settings?: Pick<AppSettings, 'defaultLanguage' | 'defaultBaseImage'>,
+  prepareDockerEnvironment = true
+): string {
+  const lang = repoLanguage.trim().toLowerCase();
+  const configured = settings?.defaultBaseImage?.trim();
+
+  if (!prepareDockerEnvironment) {
+    if (lang === 'typescript' || lang === 'javascript') return 'node:20';
+    if (lang === 'go') return 'golang:1.22';
+    return 'python:3.11';
+  }
+
+  if (configured) {
+    const isNodeImg = configured.startsWith('node:');
+    const isGoImg = configured.startsWith('golang:');
+    const isPyImg = configured.startsWith('python:');
+
+    if (lang === 'python' && !isNodeImg && !isGoImg) return configured;
+    if ((lang === 'typescript' || lang === 'javascript') && isNodeImg) return configured;
+    if (lang === 'go' && isGoImg) return configured;
+    if (
+      settings?.defaultLanguage &&
+      settings.defaultLanguage.toLowerCase() === lang &&
+      (isPyImg || isNodeImg || isGoImg || configured.includes(':'))
+    ) {
+      return configured;
+    }
+  }
+
+  if (lang === 'typescript' || lang === 'javascript') return 'node:20-alpine';
+  if (lang === 'go') return 'golang:1.22-alpine';
+  return 'python:3.11-slim';
+}
+
+export function buildRepoDockerfile(params: {
+  baseImage: string;
+  language: string;
+  repoUrl: string;
+  defaultBranch?: string;
+  installExtraPackages?: string[];
+}): string {
+  const branch = params.defaultBranch?.trim() || 'main';
+  const lang = params.language.trim().toLowerCase();
+  const extraDeps = (params.installExtraPackages ?? []).join(' ').trim();
+
+  if (lang === 'typescript' || lang === 'javascript') {
+    return `FROM ${params.baseImage}
+WORKDIR /app
+
+RUN apk add --no-cache git bash || (apt-get update && apt-get install -y --no-install-recommends git bash && rm -rf /var/lib/apt/lists/*)
+
+ARG REPO_URL=${params.repoUrl}
+ARG REPO_BRANCH=${branch}
+RUN git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" /app
+
+RUN if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then npm install; fi
+RUN npm install -D vitest
+
+CMD ["npx", "vitest", "run"]`;
+  }
+
+  if (lang === 'go') {
+    return `FROM ${params.baseImage}
+WORKDIR /app
+
+RUN apk add --no-cache git bash
+
+ARG REPO_URL=${params.repoUrl}
+ARG REPO_BRANCH=${branch}
+RUN git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" /app
+
+RUN if [ -f go.mod ]; then go mod download; fi
+
+CMD ["go", "test", "-v", "./..."]`;
+  }
+
+  const extraInstall = extraDeps ? ` ${extraDeps}` : '';
+  return `FROM ${params.baseImage}
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+
+ARG REPO_URL=${params.repoUrl}
+ARG REPO_BRANCH=${branch}
+RUN git clone --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" /app
+
+RUN if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi && \\
+    if [ -f pyproject.toml ]; then pip install --no-cache-dir -e . || true; fi && \\
+    pip install --no-cache-dir pytest pytest-cov${extraInstall}
+
+CMD ["pytest", "-v", "--tb=short"]`;
+}
+
+export function getLanguageTestConfig(language: string): {
+  testFileName: string;
+  testFileLanguage: string;
+  runnerCommand: string;
+  commentPrefix: string;
+} {
+  const lang = language.trim().toLowerCase();
+  if (lang === 'typescript') {
+    return {
+      testFileName: 'test_outputs.test.ts',
+      testFileLanguage: 'typescript',
+      runnerCommand: 'npx vitest run tests/test_outputs.test.ts',
+      commentPrefix: '//',
+    };
+  }
+  if (lang === 'javascript') {
+    return {
+      testFileName: 'test_outputs.test.js',
+      testFileLanguage: 'javascript',
+      runnerCommand: 'npx vitest run tests/test_outputs.test.js',
+      commentPrefix: '//',
+    };
+  }
+  if (lang === 'go') {
+    return {
+      testFileName: 'outputs_test.go',
+      testFileLanguage: 'go',
+      runnerCommand: 'go test -v ./tests/...',
+      commentPrefix: '//',
+    };
+  }
+  return {
+    testFileName: 'test_outputs.py',
+    testFileLanguage: 'python',
+    runnerCommand: 'pytest -v --tb=short tests/test_outputs.py',
+    commentPrefix: '#',
+  };
+}
+
+export function buildHarborSolveScript(
+  language: string,
+  verifyCommand?: string
+): string {
+  const { runnerCommand } = getLanguageTestConfig(language);
+  const cmd = verifyCommand?.trim() || runnerCommand;
+  return `#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+TARGET_DIR="\${HARBOR_WORKDIR:-/app}"
+
+mkdir -p "$TARGET_DIR"
+while IFS= read -r -d '' src_file; do
+  rel_path="\${src_file#"$SCRIPT_DIR"/}"
+  [ "$rel_path" = "solve.sh" ] && continue
+  mkdir -p "$TARGET_DIR/$(dirname "$rel_path")"
+  cp -f "$src_file" "$TARGET_DIR/$rel_path"
+done < <(find "$SCRIPT_DIR" -type f -print0)
+
+cd "$TARGET_DIR"
+${cmd}`;
+}
+
+export function buildHarborTestScript(language: string): string {
+  const { runnerCommand } = getLanguageTestConfig(language);
+  return `#!/usr/bin/env bash
+set -uo pipefail
+
+TARGET_DIR="\${HARBOR_WORKDIR:-/app}"
+mkdir -p /logs/verifier
+cd "$TARGET_DIR"
+
+set +e
+${runnerCommand}
+TEST_EXIT_CODE=$?
+set -e
+
+if [ "$TEST_EXIT_CODE" -eq 0 ]; then
+  echo "1" > /logs/verifier/reward.txt
+else
+  echo "0" > /logs/verifier/reward.txt
+fi
+
+exit "$TEST_EXIT_CODE"
+`;
+}
+
+function escapeTomlString(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r?\n/g, '\\n');
+}
+
 export function generateTaskToml(params: {
   id: string;
   title: string;
@@ -45,34 +245,36 @@ export function generateTaskToml(params: {
   harborVersion: string;
   author: string;
   tags: string[];
+  requireNegativeCheck?: boolean;
 }): string {
-  const escapedTags = params.tags.map((t) => `"${t}"`).join(', ');
-  return `version = "${params.harborVersion}"
+  const escapedTags = params.tags.map((t) => `"${escapeTomlString(t)}"`).join(', ');
+  const requireNegative = params.requireNegativeCheck ?? true;
+  return `version = "${escapeTomlString(params.harborVersion)}"
 
 [task]
-id = "${params.id}"
-name = "${params.title.replace(/"/g, '\\"')}"
-category = "${params.category}"
-difficulty = "${params.difficulty.toLowerCase()}"
-repository = "${params.repositoryName}"
-language = "${params.language.toLowerCase()}"
-author = "${params.author}"
+id = "${escapeTomlString(params.id)}"
+name = "${escapeTomlString(params.title)}"
+category = "${escapeTomlString(params.category)}"
+difficulty = "${escapeTomlString(params.difficulty.toLowerCase())}"
+repository = "${escapeTomlString(params.repositoryName)}"
+language = "${escapeTomlString(params.language.toLowerCase())}"
+author = "${escapeTomlString(params.author || 'PARAKH AI')}"
 
 [agent]
-max_timeout_sec = ${params.timeoutSec}
+max_timeout_sec = ${Math.max(1, Math.round(params.timeoutSec))}
 allow_network = false
 
 [environment]
 build_timeout_sec = 300
-cpus = ${params.cpuCount}
-memory_mb = ${params.memoryMb}
+cpus = ${Math.max(1, Math.round(params.cpuCount))}
+memory_mb = ${Math.max(256, Math.round(params.memoryMb))}
 storage_mb = 4096
 docker_file = "environment/Dockerfile"
 
 [verifier]
 test_script = "tests/test.sh"
 timeout_sec = 180
-require_negative_check = true
+require_negative_check = ${requireNegative ? 'true' : 'false'}
 
 [metadata]
 tags = [${escapedTags}]
@@ -80,21 +282,260 @@ generated_by = "PARAKH AI"
 `;
 }
 
+export type TomlPrimitive = string | number | boolean | TomlPrimitive[];
+export type TomlDocument = Record<string, TomlPrimitive | Record<string, TomlPrimitive>>;
+
+function stripTomlComment(line: string): string {
+  let inDouble = false;
+  let inSingle = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inDouble) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '#' && !inDouble && !inSingle) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function parseTomlValue(raw: string): TomlPrimitive {
+  const val = raw.trim();
+  if (!val) throw new Error('Empty TOML value');
+
+  if (val === 'true') return true;
+  if (val === 'false') return false;
+
+  if (val.startsWith('"')) {
+    if (!val.endsWith('"') || val.length < 2) {
+      throw new Error(`Unterminated string literal: ${val}`);
+    }
+    let out = '';
+    let escaped = false;
+    for (let i = 1; i < val.length - 1; i += 1) {
+      const ch = val[i];
+      if (escaped) {
+        if (ch === 'n') out += '\n';
+        else if (ch === 't') out += '\t';
+        else if (ch === 'r') out += '\r';
+        else if (ch === '"' || ch === '\\') out += ch;
+        else throw new Error(`Invalid escape \\${ch} in TOML string`);
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        throw new Error(`Unescaped quote inside TOML string: ${val}`);
+      } else {
+        out += ch;
+      }
+    }
+    if (escaped) throw new Error(`Trailing escape in TOML string: ${val}`);
+    return out;
+  }
+
+  if (val.startsWith("'")) {
+    if (!val.endsWith("'") || val.length < 2) {
+      throw new Error(`Unterminated literal string: ${val}`);
+    }
+    const inner = val.slice(1, -1);
+    if (inner.includes("'")) throw new Error(`Invalid quote inside literal string: ${val}`);
+    return inner;
+  }
+
+  if (val.startsWith('[')) {
+    if (!val.endsWith(']')) throw new Error(`Unterminated array: ${val}`);
+    const inner = val.slice(1, -1).trim();
+    if (!inner) return [];
+    const items: string[] = [];
+    let current = '';
+    let inDouble = false;
+    let inSingle = false;
+    let escaped = false;
+    let depth = 0;
+
+    for (let i = 0; i < inner.length; i += 1) {
+      const ch = inner[i];
+      if (escaped) {
+        current += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\' && inDouble) {
+        current += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"' && !inSingle) inDouble = !inDouble;
+      else if (ch === "'" && !inDouble) inSingle = !inSingle;
+      else if (!inDouble && !inSingle) {
+        if (ch === '[') depth += 1;
+        else if (ch === ']') depth -= 1;
+        else if (ch === ',' && depth === 0) {
+          if (current.trim()) items.push(current.trim());
+          current = '';
+          continue;
+        }
+      }
+      current += ch;
+    }
+    if (inDouble || inSingle || depth !== 0) {
+      throw new Error(`Malformed TOML array: ${val}`);
+    }
+    if (current.trim()) items.push(current.trim());
+    return items.map((item) => parseTomlValue(item));
+  }
+
+  if (/^[+-]?\d+(\.\d+)?$/.test(val)) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) throw new Error(`Invalid number: ${val}`);
+    return num;
+  }
+
+  throw new Error(`Invalid TOML value: ${val}`);
+}
+
+export function parseToml(input: string): {
+  valid: boolean;
+  data: TomlDocument;
+  errors: string[];
+} {
+  const data: TomlDocument = {};
+  const errors: string[] = [];
+  const lines = input.split(/\r?\n/);
+  let currentSection: string | null = null;
+  const seenSections = new Set<string>();
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
+    const cleaned = stripTomlComment(lines[lineIdx]).trim();
+    if (!cleaned) continue;
+
+    if (cleaned.startsWith('[')) {
+      if (!cleaned.endsWith(']')) {
+        errors.push(`Line ${lineIdx + 1}: Unclosed section header`);
+        continue;
+      }
+      const sectionName = cleaned.slice(1, -1).trim();
+      if (!/^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(sectionName)) {
+        errors.push(`Line ${lineIdx + 1}: Invalid section name "${sectionName}"`);
+        continue;
+      }
+      if (seenSections.has(sectionName)) {
+        errors.push(`Line ${lineIdx + 1}: Duplicate section [${sectionName}]`);
+        continue;
+      }
+      seenSections.add(sectionName);
+      currentSection = sectionName;
+      data[currentSection] = {};
+      continue;
+    }
+
+    const eqIndex = cleaned.indexOf('=');
+    if (eqIndex <= 0) {
+      errors.push(`Line ${lineIdx + 1}: Expected key = value pair`);
+      continue;
+    }
+
+    const key = cleaned.slice(0, eqIndex).trim();
+    const rawValue = cleaned.slice(eqIndex + 1).trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(key)) {
+      errors.push(`Line ${lineIdx + 1}: Invalid key "${key}"`);
+      continue;
+    }
+
+    try {
+      const parsedValue = parseTomlValue(rawValue);
+      if (currentSection) {
+        const target = data[currentSection] as Record<string, TomlPrimitive>;
+        if (Object.prototype.hasOwnProperty.call(target, key)) {
+          errors.push(`Line ${lineIdx + 1}: Duplicate key "${key}" in [${currentSection}]`);
+        } else {
+          target[key] = parsedValue;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(data, key)) {
+        errors.push(`Line ${lineIdx + 1}: Duplicate top-level key "${key}"`);
+      } else {
+        data[key] = parsedValue;
+      }
+    } catch (err) {
+      errors.push(
+        `Line ${lineIdx + 1}: ${err instanceof Error ? err.message : 'Invalid value'}`
+      );
+    }
+  }
+
+  return { valid: errors.length === 0, data, errors };
+}
+
 export function validateHarborPackage(task: BenchmarkTask): HarborPackageValidation {
   const hasInstruction = task.instructionMd.trim().length >= 40;
-  const hasSolution =
-    task.referenceSolution.files.length > 0 &&
-    task.referenceSolution.solveScript.trim().length > 0;
-  const hasTests = task.tests.length > 0;
-  const hasDockerfile =
-    task.environment.dockerfile.includes('FROM ') &&
-    task.environment.dockerfile.includes('WORKDIR ');
-  const toml = task.configuration.taskToml;
-  const hasValidToml =
-    toml.includes('[task]') &&
-    toml.includes('[environment]') &&
-    toml.includes('[verifier]') &&
-    toml.includes(`id = "${task.id}"`);
+
+  const solveScript = task.referenceSolution.solveScript.trim();
+  const hasFiles = task.referenceSolution.files.length > 0;
+  const solveAppliesFiles =
+    solveScript.startsWith('#!') &&
+    (solveScript.includes('TARGET_DIR') ||
+      solveScript.includes('/app') ||
+      solveScript.includes('cp ') ||
+      solveScript.includes('patch ') ||
+      solveScript.includes('git apply'));
+  const hasSolution = hasFiles && solveAppliesFiles;
+
+  const testCfg = getLanguageTestConfig(task.language);
+  const testSh = buildHarborTestScript(task.language);
+  const hasTests =
+    task.tests.length > 0 &&
+    testSh.includes('/logs/verifier/reward.txt') &&
+    testSh.includes(testCfg.runnerCommand.split(' ')[0]);
+
+  const dockerfile = task.environment.dockerfile;
+  const hasDockerfileFromWorkdir =
+    dockerfile.includes('FROM ') && dockerfile.includes('WORKDIR ');
+  const hasRepoProvisioning =
+    dockerfile.includes('git clone') || dockerfile.includes('COPY ');
+  const hasDockerfile = hasDockerfileFromWorkdir && hasRepoProvisioning;
+
+  const parsedToml = parseToml(task.configuration.taskToml);
+  const taskTable = parsedToml.data['task'] as Record<string, TomlPrimitive> | undefined;
+  const envTable = parsedToml.data['environment'] as Record<string, TomlPrimitive> | undefined;
+  const verifierTable = parsedToml.data['verifier'] as Record<string, TomlPrimitive> | undefined;
+  const agentTable = parsedToml.data['agent'] as Record<string, TomlPrimitive> | undefined;
+
+  const hasRequiredSchema =
+    parsedToml.valid &&
+    typeof parsedToml.data['version'] === 'string' &&
+    Boolean(taskTable) &&
+    taskTable?.id === task.id &&
+    typeof taskTable?.name === 'string' &&
+    Boolean(String(taskTable.name).trim()) &&
+    typeof taskTable?.language === 'string' &&
+    Boolean(agentTable) &&
+    typeof agentTable?.max_timeout_sec === 'number' &&
+    agentTable.max_timeout_sec > 0 &&
+    Boolean(envTable) &&
+    envTable?.docker_file === 'environment/Dockerfile' &&
+    typeof envTable?.cpus === 'number' &&
+    envTable.cpus > 0 &&
+    typeof envTable?.memory_mb === 'number' &&
+    envTable.memory_mb > 0 &&
+    Boolean(verifierTable) &&
+    verifierTable?.test_script === 'tests/test.sh' &&
+    typeof verifierTable?.timeout_sec === 'number' &&
+    verifierTable.timeout_sec > 0;
 
   const checks = [
     {
@@ -107,40 +548,42 @@ export function validateHarborPackage(task: BenchmarkTask): HarborPackageValidat
     },
     {
       id: 'solution',
-      label: 'solution/solve.sh & reference implementation',
+      label: 'solution/solve.sh applies reference files to /app',
       passed: hasSolution,
       detail: hasSolution
-        ? `${task.referenceSolution.files.length} reference file(s) packaged`
-        : 'Reference solution files are missing',
+        ? `${task.referenceSolution.files.length} reference file(s) staged & copied to target workdir`
+        : !hasFiles
+        ? 'Reference solution files are missing'
+        : 'solve.sh must copy or patch reference files into the target working directory',
     },
     {
       id: 'tests',
-      label: 'tests/ suite with feature & regression coverage',
+      label: `tests/${testCfg.testFileName} & tests/test.sh with reward output`,
       passed: hasTests,
       detail: hasTests
-        ? `${task.tests.length} test cases included`
-        : 'No test cases found in tests/',
+        ? `${task.tests.length} test(s) via ${testCfg.runnerCommand} + /logs/verifier/reward.txt`
+        : 'Missing test cases or language-matched test runner / verifier reward output',
     },
     {
       id: 'dockerfile',
-      label: 'environment/Dockerfile reproducible container',
+      label: 'environment/Dockerfile repository provisioning',
       passed: hasDockerfile,
       detail: hasDockerfile
-        ? `Base image ${task.environment.baseImage}`
-        : 'Dockerfile missing FROM or WORKDIR directive',
+        ? `Base image ${task.environment.baseImage} with repository checkout & WORKDIR`
+        : 'Dockerfile missing FROM, WORKDIR, or repository provisioning directive',
     },
     {
       id: 'toml',
-      label: 'task.toml schema & Harbor v1.0 keys',
-      passed: hasValidToml,
-      detail: hasValidToml
-        ? 'Required [task], [environment], [verifier] tables valid'
-        : 'task.toml missing required Harbor tables or matching task id',
+      label: 'task.toml syntax & Harbor schema validation',
+      passed: hasRequiredSchema,
+      detail: hasRequiredSchema
+        ? `Valid TOML v${String(parsedToml.data['version'])} ([task], [agent], [environment], [verifier])`
+        : parsedToml.errors[0] ?? 'task.toml missing required Harbor tables, types, or matching task.id',
     },
   ];
 
   const isStructurallyValid = hasInstruction && hasSolution && hasTests && hasDockerfile;
-  const isConfigValid = hasValidToml;
+  const isConfigValid = hasRequiredSchema;
 
   let harborCompatibility: HarborPackageValidation['harborCompatibility'] = 'Incomplete';
   if (isStructurallyValid && isConfigValid) {
@@ -306,11 +749,11 @@ export function computeAnalyticsData(
   const failurePatterns = [
     {
       pattern: 'Negative Leak',
-      count: stageFailureMap.get('Negative Testing') ?? 1,
+      count: stageFailureMap.get('Negative Testing') ?? 0,
     },
     {
       pattern: 'Regression',
-      count: stageFailureMap.get('Regression Validation') ?? 1,
+      count: stageFailureMap.get('Regression Validation') ?? 0,
     },
     {
       pattern: 'Reproducibility',

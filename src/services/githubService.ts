@@ -8,6 +8,44 @@ export function parseGitHubRepoUrl(url: string): { owner: string; repo: string }
   return { owner: match[1], repo: match[2] };
 }
 
+export async function testGitHubReachability(): Promise<{
+  reachable: boolean;
+  detail: string;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch('https://api.github.com/rate_limit', {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const data = await res.json();
+      const remaining = data?.resources?.core?.remaining;
+      return {
+        reachable: true,
+        detail:
+          typeof remaining === 'number'
+            ? `GitHub REST API reachable (${remaining} unauthenticated requests remaining).`
+            : 'GitHub REST API reachable.',
+      };
+    }
+    return {
+      reachable: false,
+      detail: `GitHub REST API returned HTTP ${res.status}.`,
+    };
+  } catch (err) {
+    return {
+      reachable: false,
+      detail:
+        err instanceof Error
+          ? `GitHub REST API unreachable: ${err.message}`
+          : 'GitHub REST API unreachable.',
+    };
+  }
+}
+
 export async function connectGitHubRepository(
   rawUrl: string,
   workspaceId: string
@@ -18,6 +56,7 @@ export async function connectGitHubRepository(
   }
 
   const normalizedFullName = `${parsed.owner}/${parsed.repo}`;
+  const wsSlug = workspaceId.toLowerCase().replace(/[^a-z0-9-]/g, '-');
 
   // Built-in deterministic sample repository for offline/no-key demonstration
   if (
@@ -27,6 +66,7 @@ export async function connectGitHubRepository(
     return {
       repository: {
         ...SAMPLE_SMS_REPO_TEMPLATE,
+        id: workspaceId === 'ws-core' ? 'repo-student-mgmt' : `repo-student-mgmt-${wsSlug}`,
         workspaceId,
         lastAnalyzedAt: null,
         status: 'Connected',
@@ -49,7 +89,7 @@ export async function connectGitHubRepository(
     if (res.ok) {
       const data = await res.json();
       const language = data.language || 'Python';
-      const repoId = `repo-${parsed.owner}-${parsed.repo}`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+      const repoId = `repo-${parsed.owner}-${parsed.repo}-${wsSlug}`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
       const repository: RepositoryRecord = {
         id: repoId,
         name: data.name || parsed.repo,
@@ -167,7 +207,7 @@ export async function connectGitHubRepository(
     // Fallback cleanly to simulated repository metadata when offline/rate-limited
   }
 
-  const repoId = `repo-${parsed.owner}-${parsed.repo}`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+  const repoId = `repo-${parsed.owner}-${parsed.repo}-${wsSlug}`.toLowerCase().replace(/[^a-z0-9-]/g, '-');
   return {
     repository: {
       id: repoId,

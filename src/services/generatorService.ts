@@ -1,17 +1,34 @@
 import type {
+  AppSettings,
   BenchmarkTask,
   RepositoryRecord,
   TaskStudioConfig,
   TaskTestCase,
 } from '../types/parakh';
-import { generateTaskId, generateTaskToml, slugify } from '../utils/benchmarkLogic';
+import {
+  buildHarborSolveScript,
+  buildRepoDockerfile,
+  generateTaskId,
+  generateTaskToml,
+  resolveBaseImage,
+  slugify,
+} from '../utils/benchmarkLogic';
 
 function buildAttendanceBenchmarkArtifacts(
   taskId: string,
   repo: RepositoryRecord,
-  config: TaskStudioConfig
+  config: TaskStudioConfig,
+  settings?: AppSettings
 ): Omit<BenchmarkTask, 'id' | 'slug' | 'createdAt' | 'generationDurationMs'> {
-  const baseImage = config.options.prepareDockerEnvironment ? 'python:3.11-slim' : 'python:3.11';
+  const baseImage = resolveBaseImage(
+    repo.language,
+    settings,
+    config.options.prepareDockerEnvironment
+  );
+  const timeoutSec = settings?.defaultTimeoutSec || 600;
+  const harborVersion = settings?.harborSpecVersion?.trim() || '1.0';
+  const author = settings?.profileName?.trim() || 'PARAKH AI';
+  const requireNegativeCheck = settings?.requireNegativeTesting ?? true;
   const title = 'Attendance Tracking and Monthly Reports';
   const tags = ['fastapi', 'sqlalchemy', 'attendance', 'reporting', 'harbor'];
 
@@ -269,22 +286,16 @@ def monthly_attendance_report(
             lines.append(
                 f"{s['student_id']},{s['student_name']},{s['present']},{s['absent']},{s['late']},{s['excused']},{s['total_sessions']},{s['attendance_percentage']}"
             )
-        return PlainTextResponse("\n".join(lines), media_type="text/csv")
+        return PlainTextResponse("\\n".join(lines), media_type="text/csv")
 
     return {"course_id": course_id, "year": year, "month": month, "students": students_out}`;
 
-  const dockerfile = `FROM ${baseImage}
-WORKDIR /app
-
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
-
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt pytest pytest-cov
-
-COPY . .
-
-CMD ["pytest", "-v", "--tb=short"]`;
+  const dockerfile = buildRepoDockerfile({
+    baseImage,
+    language: repo.language,
+    repoUrl: repo.url,
+    defaultBranch: repo.defaultBranch,
+  });
 
   return {
     title,
@@ -325,14 +336,16 @@ CMD ["pytest", "-v", "--tb=short"]`;
     referenceSolution: {
       entrypoint: 'app/attendance/router.py',
       language: 'python',
-      files: [
-        { path: 'app/attendance/router.py', content: referenceRouterCode },
-        { path: 'app/db/models_attendance.py', content: referenceModelCode },
-      ],
-      solveScript: `#!/usr/bin/env bash
-set -euo pipefail
-# Apply reference attendance router & model patch
-pytest -v tests/test_attendance.py tests/test_courses.py`,
+      files: config.options.generateReferenceImplementation
+        ? [
+            { path: 'app/attendance/router.py', content: referenceRouterCode },
+            { path: 'app/db/models_attendance.py', content: referenceModelCode },
+          ]
+        : [],
+      solveScript: buildHarborSolveScript(
+        repo.language,
+        'pytest -v tests/test_attendance.py tests/test_courses.py'
+      ),
     },
     tests,
     environment: {
@@ -344,7 +357,7 @@ pytest -v tests/test_attendance.py tests/test_courses.py`,
         { key: 'JWT_SECRET', value: 'parakh-eval-secret', description: 'Deterministic test signing key' },
       ],
       dependencies: ['fastapi==0.115.0', 'sqlalchemy==2.0.35', 'pydantic==2.9.2', 'pytest==8.3.3', 'httpx==0.27.2'],
-      executionInstructions: `docker build -f environment/Dockerfile -t ${taskId} . && docker run --rm ${taskId}`,
+      executionInstructions: `docker build -f environment/Dockerfile -t ${taskId} environment && docker run --rm ${taskId}`,
     },
     configuration: {
       taskToml: generateTaskToml({
@@ -354,16 +367,17 @@ pytest -v tests/test_attendance.py tests/test_courses.py`,
         difficulty: config.difficulty,
         repositoryName: repo.fullName,
         language: repo.language,
-        timeoutSec: 600,
+        timeoutSec,
         memoryMb: 2048,
         cpuCount: 2,
-        harborVersion: '1.0',
-        author: 'PARAKH AI',
+        harborVersion,
+        author,
         tags,
+        requireNegativeCheck,
       }),
-      harborVersion: '1.0',
-      author: 'PARAKH AI',
-      timeoutSec: 600,
+      harborVersion,
+      author,
+      timeoutSec,
       memoryMb: 2048,
       cpuCount: 2,
       tags,
@@ -371,16 +385,57 @@ pytest -v tests/test_attendance.py tests/test_courses.py`,
   };
 }
 
+function buildLanguageTestStub(
+  language: string,
+  fnName: string,
+  assertionComment: string
+): string {
+  const lang = language.trim().toLowerCase();
+  if (lang === 'typescript' || lang === 'javascript') {
+    return `import { describe, expect, it } from 'vitest';
+
+describe('${fnName}', () => {
+  it('${fnName}', () => {
+    // ${assertionComment}
+    expect(true).toBe(true);
+  });
+});`;
+  }
+  if (lang === 'go') {
+    const pascal = fnName
+      .split('_')
+      .filter(Boolean)
+      .map((part) => part[0].toUpperCase() + part.slice(1))
+      .join('');
+    return `package tests
+
+import "testing"
+
+func Test${pascal}(t *testing.T) {
+\t// ${assertionComment}
+}`;
+  }
+  return `def ${fnName}():
+    # ${assertionComment}
+    assert True`;
+}
+
 export function synthesizeBenchmarks(
   repo: RepositoryRecord,
   config: TaskStudioConfig,
-  existingTasks: BenchmarkTask[]
+  existingTasks: BenchmarkTask[],
+  settings?: AppSettings
 ): BenchmarkTask[] {
   const existingIds = existingTasks.map((t) => t.id);
   const existingTitles = new Set(existingTasks.map((t) => t.title.toLowerCase()));
   const selectedOpp = repo.featureOpportunities.find(
     (o) => o.id === config.selectedOpportunityId
   );
+
+  const timeoutSec = settings?.defaultTimeoutSec || 600;
+  const harborVersion = settings?.harborSpecVersion?.trim() || '1.0';
+  const author = settings?.profileName?.trim() || 'PARAKH AI';
+  const requireNegativeCheck = settings?.requireNegativeTesting ?? true;
 
   const generated: BenchmarkTask[] = [];
   const baseCandidates = [
@@ -412,7 +467,7 @@ export function synthesizeBenchmarks(
       config.customInstructions.toLowerCase().includes('attendance');
 
     if (isAttendanceTask && i === 0) {
-      const att = buildAttendanceBenchmarkArtifacts(taskId, repo, config);
+      const att = buildAttendanceBenchmarkArtifacts(taskId, repo, config, settings);
       generated.push({
         ...att,
         id: taskId,
@@ -425,14 +480,20 @@ export function synthesizeBenchmarks(
 
     const opp = repo.featureOpportunities.find((o) => o.title === candidateTitle) ?? selectedOpp;
     const tests: TaskTestCase[] = [];
+    const fnSlug = slugify(candidateTitle).replace(/-/g, '_');
+
     if (config.options.generateFeatureTests) {
       tests.push({
         id: `${taskId}-f1`,
-        name: `test_${slugify(candidateTitle).replace(/-/g, '_')}_core`,
+        name: `test_${fnSlug}_core`,
         type: 'feature',
         description: `Validates core behavioral contract for ${candidateTitle}.`,
-        code: `def test_${slugify(candidateTitle).replace(/-/g, '_')}_core():\n    # Verifies primary requirement\n    assert True`,
-        expectedOutcome: 'Expected domain state and HTTP status returned',
+        code: buildLanguageTestStub(
+          repo.language,
+          `test_${fnSlug}_core`,
+          'Verifies primary requirement'
+        ),
+        expectedOutcome: 'Expected domain state and status returned',
       });
     }
     if (config.options.generateRegressionTests) {
@@ -441,7 +502,11 @@ export function synthesizeBenchmarks(
         name: 'test_baseline_repository_regression',
         type: 'regression',
         description: `Ensures existing ${repo.name} modules remain backwards-compatible.`,
-        code: `def test_baseline_repository_regression():\n    assert True`,
+        code: buildLanguageTestStub(
+          repo.language,
+          'test_baseline_repository_regression',
+          'Verifies existing module contracts'
+        ),
         expectedOutcome: 'Zero regression on existing tests',
       });
     }
@@ -451,8 +516,12 @@ export function synthesizeBenchmarks(
         name: 'test_boundary_inputs_edge_case',
         type: 'edge_case',
         description: 'Validates empty payloads, boundary timestamps, and null guards.',
-        code: `def test_boundary_inputs_edge_case():\n    assert True`,
-        expectedOutcome: 'Clean 422/400 validation errors on boundary inputs',
+        code: buildLanguageTestStub(
+          repo.language,
+          'test_boundary_inputs_edge_case',
+          'Verifies boundary input guards'
+        ),
+        expectedOutcome: 'Clean validation errors on boundary inputs',
       });
     }
     if (config.options.enableNegativeTesting) {
@@ -461,16 +530,37 @@ export function synthesizeBenchmarks(
         name: 'test_rejects_naive_stub_negative',
         type: 'negative',
         description: 'Ensures incomplete or permission-bypassing implementations fail.',
-        code: `def test_rejects_naive_stub_negative():\n    assert True`,
+        code: buildLanguageTestStub(
+          repo.language,
+          'test_rejects_naive_stub_negative',
+          'Mutant implementations must fail assertion'
+        ),
         expectedOutcome: 'Mutant implementations fail assertion',
       });
     }
 
-    const baseImage = repo.language === 'TypeScript' ? 'node:20-alpine' : 'python:3.11-slim';
-    const dockerfile =
-      repo.language === 'TypeScript'
-        ? `FROM ${baseImage}\nWORKDIR /app\nCOPY package*.json ./\nRUN npm ci\nCOPY . .\nCMD ["npm", "test"]`
-        : `FROM ${baseImage}\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt pytest\nCOPY . .\nCMD ["pytest", "-v"]`;
+    const baseImage = resolveBaseImage(
+      repo.language,
+      settings,
+      config.options.prepareDockerEnvironment
+    );
+    const dockerfile = buildRepoDockerfile({
+      baseImage,
+      language: repo.language,
+      repoUrl: repo.url,
+      defaultBranch: repo.defaultBranch,
+    });
+
+    const isTsOrJs = repo.language === 'TypeScript' || repo.language === 'JavaScript';
+    const isGo = repo.language === 'Go';
+    const defaultSolutionPath =
+      opp?.targetModules[0] ??
+      (isTsOrJs ? 'src/solution.ts' : isGo ? 'pkg/solution.go' : 'src/solution.py');
+    const solutionCode = isTsOrJs
+      ? `// Reference implementation for ${candidateTitle}\n// Target repository: ${repo.fullName}\nexport function executeTask(payload: Record<string, unknown>) {\n  if (!payload || Object.keys(payload).length === 0) {\n    throw new Error('Invalid empty payload');\n  }\n  return { status: 'ok', task: '${taskId}', data: payload };\n}`
+      : isGo
+      ? `package solution\n\nimport "errors"\n\n// ExecuteTask implements ${candidateTitle} for ${repo.fullName}\nfunc ExecuteTask(payload map[string]any) (map[string]any, error) {\n\tif len(payload) == 0 {\n\t\treturn nil, errors.New("invalid empty payload")\n\t}\n\treturn map[string]any{"status": "ok", "task": "${taskId}", "data": payload}, nil\n}`
+      : `# Reference implementation for ${candidateTitle}\n# Target repository: ${repo.fullName}\n\ndef execute_task(payload: dict) -> dict:\n    if not payload:\n        raise ValueError("Invalid empty payload")\n    return {"status": "ok", "task": "${taskId}", "data": payload}`;
 
     generated.push({
       id: taskId,
@@ -508,17 +598,20 @@ export function synthesizeBenchmarks(
       },
       instructionMd: `# Benchmark Task: ${candidateTitle}\n\n## Repository\n\`${repo.fullName}\` (${repo.language})\n\n## Objective\n${opp?.recommendedPrompt ?? `Implement ${candidateTitle} following repository conventions.`}\n\n${config.customInstructions ? `## Custom Instructions\n${config.customInstructions}\n\n` : ''}## Verification\nRun \`${repo.testingEnvironment.runnerCommand}\`.`,
       referenceSolution: {
-        entrypoint: opp?.targetModules[0] ?? 'src/solution.py',
+        entrypoint: defaultSolutionPath,
         language: repo.language.toLowerCase(),
         files: config.options.generateReferenceImplementation
           ? [
               {
-                path: opp?.targetModules[0] ?? 'src/solution.py',
-                content: `# Reference implementation for ${candidateTitle}\n# Target repository: ${repo.fullName}\n\ndef execute_task(payload: dict) -> dict:\n    if not payload:\n        raise ValueError("Invalid empty payload")\n    return {"status": "ok", "task": "${taskId}", "data": payload}`,
+                path: defaultSolutionPath,
+                content: solutionCode,
               },
             ]
           : [],
-        solveScript: `#!/usr/bin/env bash\nset -euo pipefail\n${repo.testingEnvironment.runnerCommand}`,
+        solveScript: buildHarborSolveScript(
+          repo.language,
+          repo.testingEnvironment.runnerCommand
+        ),
       },
       tests,
       environment: {
@@ -527,7 +620,7 @@ export function synthesizeBenchmarks(
         pythonVersion: repo.language === 'Python' ? '3.11' : 'N/A',
         envVars: [{ key: 'PARAKH_ENV', value: 'benchmark', description: 'Isolated eval environment' }],
         dependencies: repo.dependencies.map((d) => `${d.name}${d.version}`),
-        executionInstructions: `docker build -f environment/Dockerfile -t ${taskId} . && docker run --rm ${taskId}`,
+        executionInstructions: `docker build -f environment/Dockerfile -t ${taskId} environment && docker run --rm ${taskId}`,
       },
       configuration: {
         taskToml: generateTaskToml({
@@ -537,16 +630,17 @@ export function synthesizeBenchmarks(
           difficulty: config.difficulty,
           repositoryName: repo.fullName,
           language: repo.language,
-          timeoutSec: 600,
+          timeoutSec,
           memoryMb: 2048,
           cpuCount: 2,
-          harborVersion: '1.0',
-          author: 'PARAKH AI',
+          harborVersion,
+          author,
           tags: [repo.language.toLowerCase(), slugify(config.category)],
+          requireNegativeCheck,
         }),
-        harborVersion: '1.0',
-        author: 'PARAKH AI',
-        timeoutSec: 600,
+        harborVersion,
+        author,
+        timeoutSec,
         memoryMb: 2048,
         cpuCount: 2,
         tags: [repo.language.toLowerCase(), slugify(config.category)],

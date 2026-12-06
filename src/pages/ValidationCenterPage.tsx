@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -18,7 +18,7 @@ import type { ValidationStageResult } from '../types/parakh';
 export function ValidationCenterPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { tasks, validationRuns, runTaskValidation } = useParakh();
+  const { tasks, validationRuns, settings, runTaskValidation } = useParakh();
 
   const initialTaskId = searchParams.get('taskId') ?? tasks[0]?.id ?? '';
   const [selectedTaskId, setSelectedTaskId] = useState(initialTaskId);
@@ -27,13 +27,31 @@ export function ValidationCenterPage() {
   const [isRunning, setIsRunning] = useState(false);
   const [liveStages, setLiveStages] = useState<ValidationStageResult[] | null>(null);
   const [liveLogs, setLiveLogs] = useState<string[]>([]);
+  const validationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (validationTimerRef.current) {
+        clearInterval(validationTimerRef.current);
+        validationTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const paramId = searchParams.get('taskId');
     if (paramId && tasks.some((t) => t.id === paramId)) {
       setSelectedTaskId(paramId);
+    } else if (tasks.length === 0) {
+      setSelectedTaskId('');
+      setLiveStages(null);
+      setLiveLogs([]);
+    } else if (!tasks.some((t) => t.id === selectedTaskId)) {
+      setSelectedTaskId(tasks[0].id);
+      setLiveStages(null);
+      setLiveLogs([]);
     }
-  }, [searchParams, tasks]);
+  }, [searchParams, tasks, selectedTaskId]);
 
   const selectedTask = tasks.find((t) => t.id === selectedTaskId) ?? tasks[0];
   const latestRunForTask = validationRuns.find((r) => r.taskId === selectedTask?.id);
@@ -48,6 +66,9 @@ export function ValidationCenterPage() {
 
   const handleRunValidation = () => {
     if (!selectedTask || isRunning) return;
+    if (validationTimerRef.current) {
+      clearInterval(validationTimerRef.current);
+    }
     setIsRunning(true);
     const stages = buildInitialValidationStages();
     setLiveStages(stages.map((s, idx) => (idx === 0 ? { ...s, status: 'running' } : s)));
@@ -56,8 +77,9 @@ export function ValidationCenterPage() {
       `[1/6] Running Baseline Validation on ${selectedTask.repositoryName}...`,
     ]);
 
+    const targetTaskId = selectedTask.id;
     let idx = 0;
-    const timer = setInterval(() => {
+    validationTimerRef.current = setInterval(() => {
       idx += 1;
       if (idx < stages.length) {
         setLiveStages((prev) =>
@@ -72,8 +94,11 @@ export function ValidationCenterPage() {
           `[${idx + 1}/6] Executing ${stages[idx].label}...`,
         ]);
       } else {
-        clearInterval(timer);
-        const finalRun = runTaskValidation(selectedTask.id, simulateMutantFailure);
+        if (validationTimerRef.current) {
+          clearInterval(validationTimerRef.current);
+          validationTimerRef.current = null;
+        }
+        const finalRun = runTaskValidation(targetTaskId, simulateMutantFailure);
         setLiveStages(null);
         if (finalRun) {
           setLiveLogs(finalRun.logs);
@@ -132,7 +157,7 @@ export function ValidationCenterPage() {
         <div className="flex items-center gap-2 text-[#17202A]">
           <AlertTriangle className="w-4 h-4 text-[#D99A36] shrink-0" />
           <span>
-            <strong className="font-semibold">Simulated Execution Engine:</strong> Validation executes deterministic browser-side suite simulation because no local Docker/Harbor daemon is attached. Status strictly reflects test outcomes.
+            <strong className="font-semibold">Simulated Execution Engine:</strong> Validation executes deterministic browser-side suite simulation because no local Docker/Harbor daemon is attached. Policy: {settings.strictReproducibilityRuns} repro run(s) · Negative gate {settings.requireNegativeTesting ? 'Required' : 'Optional'}.
           </span>
         </div>
         <label className="inline-flex items-center gap-2 text-xs text-[#4B5563] cursor-pointer shrink-0">
@@ -159,6 +184,7 @@ export function ValidationCenterPage() {
             <select
               id="validation-task-select"
               value={selectedTask?.id ?? ''}
+              disabled={tasks.length === 0}
               onChange={(e) => {
                 setSelectedTaskId(e.target.value);
                 setLiveStages(null);
@@ -166,11 +192,15 @@ export function ValidationCenterPage() {
               }}
               className="w-full h-9 px-3 text-xs bg-[#F7F8FA] border border-[#E7EAF0] rounded-md text-[#17202A] focus:outline-none focus:border-[#3156D8]"
             >
-              {tasks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.id} — {t.title} ({t.validationStatus})
-                </option>
-              ))}
+              {tasks.length === 0 ? (
+                <option value="">No tasks in active workspace</option>
+              ) : (
+                tasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.id} — {t.title} ({t.validationStatus})
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
@@ -346,30 +376,38 @@ export function ValidationCenterPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E7EAF0]">
-              {validationRuns.map((run) => (
-                <tr key={run.id} className="hover:bg-[#F7F8FA]">
-                  <td className="py-2.5 px-5 font-mono text-[#4B5563]">{run.id}</td>
-                  <td className="py-2.5 px-4 font-semibold text-[#17202A]">{run.taskTitle}</td>
-                  <td className="py-2.5 px-4 text-[#737B87] tabular-nums">
-                    {formatShortDate(run.startedAt)}
-                  </td>
-                  <td className="py-2.5 px-4 font-mono tabular-nums">
-                    {run.passedTests} passed / {run.failedTests} failed
-                  </td>
-                  <td className="py-2.5 px-4 font-mono tabular-nums">
-                    {formatDuration(run.durationMs)}
-                  </td>
-                  <td className="py-2.5 px-5">
-                    <span
-                      className={`font-semibold ${
-                        run.overallStatus === 'passed' ? 'text-[#15956B]' : 'text-[#D9534F]'
-                      }`}
-                    >
-                      {run.overallStatus === 'passed' ? 'Passed (Simulated)' : 'Failed (Simulated)'}
-                    </span>
+              {validationRuns.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-6 px-5 text-center text-xs text-[#737B87]">
+                    No validation runs recorded in this workspace yet.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                validationRuns.map((run) => (
+                  <tr key={run.id} className="hover:bg-[#F7F8FA]">
+                    <td className="py-2.5 px-5 font-mono text-[#4B5563]">{run.id}</td>
+                    <td className="py-2.5 px-4 font-semibold text-[#17202A]">{run.taskTitle}</td>
+                    <td className="py-2.5 px-4 text-[#737B87] tabular-nums">
+                      {formatShortDate(run.startedAt)}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono tabular-nums">
+                      {run.passedTests} passed / {run.failedTests} failed
+                    </td>
+                    <td className="py-2.5 px-4 font-mono tabular-nums">
+                      {formatDuration(run.durationMs)}
+                    </td>
+                    <td className="py-2.5 px-5">
+                      <span
+                        className={`font-semibold ${
+                          run.overallStatus === 'passed' ? 'text-[#15956B]' : 'text-[#D9534F]'
+                        }`}
+                      >
+                        {run.overallStatus === 'passed' ? 'Passed (Simulated)' : 'Failed (Simulated)'}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -87,15 +87,31 @@ export function RepositoryExplorerPage() {
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisStep, setAnalysisStep] = useState<number>(-1);
   const [activePreviewTab, setActivePreviewTab] = useState<'structure' | 'readme' | 'deps' | 'modules'>('structure');
+  const analysisTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const selectedRepo: RepositoryRecord | undefined =
     repositories.find((r) => r.id === selectedRepoId) ?? repositories[0];
 
   useEffect(() => {
-    if (!selectedRepo && repositories.length > 0) {
+    return () => {
+      if (analysisTimerRef.current) {
+        clearInterval(analysisTimerRef.current);
+        analysisTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (repositories.length === 0) {
+      if (selectedRepoId !== '') setSelectedRepoId('');
+      setAnalysisStep(-1);
+      setAnalyzing(false);
+    } else if (!repositories.some((r) => r.id === selectedRepoId)) {
       setSelectedRepoId(repositories[0].id);
+      setAnalysisStep(-1);
+      setAnalyzing(false);
     }
-  }, [repositories, selectedRepo]);
+  }, [repositories, selectedRepoId]);
 
   const handleConnect = async (urlOverride?: string) => {
     const targetUrl = (urlOverride ?? repoUrl).trim();
@@ -119,17 +135,24 @@ export function RepositoryExplorerPage() {
 
   const handleAnalyzeRepository = () => {
     if (!selectedRepo || analyzing) return;
+    if (analysisTimerRef.current) {
+      clearInterval(analysisTimerRef.current);
+    }
     setAnalyzing(true);
     setAnalysisStep(0);
 
+    const targetRepoId = selectedRepo.id;
     let step = 0;
-    const interval = setInterval(() => {
+    analysisTimerRef.current = setInterval(() => {
       step += 1;
       if (step < ANALYSIS_STAGES.length) {
         setAnalysisStep(step);
       } else {
-        clearInterval(interval);
-        markRepositoryAnalyzed(selectedRepo.id);
+        if (analysisTimerRef.current) {
+          clearInterval(analysisTimerRef.current);
+          analysisTimerRef.current = null;
+        }
+        markRepositoryAnalyzed(targetRepoId);
         setAnalyzing(false);
         setAnalysisStep(ANALYSIS_STAGES.length);
       }
@@ -235,25 +258,41 @@ export function RepositoryExplorerPage() {
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[#737B87] mr-1">
             Connected:
           </span>
-          {repositories.map((repo) => (
-            <button
-              key={repo.id}
-              type="button"
-              onClick={() => {
-                setSelectedRepoId(repo.id);
-                setAnalysisStep(-1);
-              }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                selectedRepo?.id === repo.id
-                  ? 'bg-[#EEF2FD] border-[#3156D8]/40 text-[#3156D8]'
-                  : 'bg-[#F7F8FA] border-[#E7EAF0] text-[#4B5563] hover:text-[#17202A]'
-              }`}
-            >
-              {repo.fullName}
-            </button>
-          ))}
+          {repositories.length === 0 ? (
+            <span className="text-xs text-[#737B87]">None in active workspace</span>
+          ) : (
+            repositories.map((repo) => (
+              <button
+                key={repo.id}
+                type="button"
+                onClick={() => {
+                  setSelectedRepoId(repo.id);
+                  setAnalysisStep(-1);
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                  selectedRepo?.id === repo.id
+                    ? 'bg-[#EEF2FD] border-[#3156D8]/40 text-[#3156D8]'
+                    : 'bg-[#F7F8FA] border-[#E7EAF0] text-[#4B5563] hover:text-[#17202A]'
+                }`}
+              >
+                {repo.fullName}
+              </button>
+            ))
+          )}
         </div>
       </section>
+
+      {!selectedRepo && (
+        <section className="bg-white border border-[#E7EAF0] rounded-lg p-8 text-center">
+          <FolderGit2 className="w-8 h-8 text-[#3156D8] mx-auto mb-2.5" />
+          <h2 className="text-sm font-semibold text-[#17202A]">
+            No Repositories Connected in This Workspace
+          </h2>
+          <p className="text-xs text-[#737B87] mt-1 max-w-md mx-auto">
+            Enter a GitHub URL above or load the sample Student Management System to populate this workspace independently.
+          </p>
+        </section>
+      )}
 
       {selectedRepo && (
         <>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Copy,
@@ -13,7 +13,7 @@ import { filterBenchmarks } from '../utils/benchmarkLogic';
 
 export function BenchmarkLibraryPage() {
   const navigate = useNavigate();
-  const { tasks, repositories, duplicateTask, deleteTask } = useParakh();
+  const { tasks, repositories, activeWorkspaceId, duplicateTask, deleteTask } = useParakh();
 
   const [search, setSearch] = useState('');
   const [language, setLanguage] = useState('All');
@@ -21,6 +21,12 @@ export function BenchmarkLibraryPage() {
   const [repositoryId, setRepositoryId] = useState('All');
   const [status, setStatus] = useState('All');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRepositoryId('All');
+    setLanguage('All');
+    setConfirmDeleteId(null);
+  }, [activeWorkspaceId]);
 
   const languages = useMemo(
     () => ['All', ...Array.from(new Set(tasks.map((t) => t.language)))],

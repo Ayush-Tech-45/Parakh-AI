@@ -9,7 +9,11 @@ import type {
   ValidationRun,
   WorkspaceOption,
 } from '../types/parakh';
-import { generateTaskToml } from '../utils/benchmarkLogic';
+import {
+  buildHarborSolveScript,
+  buildRepoDockerfile,
+  generateTaskToml,
+} from '../utils/benchmarkLogic';
 
 export const SAMPLE_SMS_REPO_TEMPLATE: Omit<RepositoryRecord, 'lastAnalyzedAt' | 'status'> = {
   id: 'repo-student-mgmt',
@@ -546,10 +550,10 @@ def etag_cache(weak: bool = False):
     return decorator`,
         },
       ],
-      solveScript: `#!/usr/bin/env bash
-set -euo pipefail
-python3 -m pip install -e .
-pytest -v tests/test_etag_cache.py`,
+      solveScript: buildHarborSolveScript(
+        'Python',
+        'python3 -m pip install -e . && pytest -v tests/test_etag_cache.py'
+      ),
     },
     tests: [
       {
@@ -599,11 +603,12 @@ pytest -v tests/test_etag_cache.py`,
       },
     ],
     environment: {
-      dockerfile: `FROM python:3.11-slim
-WORKDIR /app
-COPY . .
-RUN pip install --no-cache-dir -e . pytest
-CMD ["pytest", "-v"]`,
+      dockerfile: buildRepoDockerfile({
+        baseImage: 'python:3.11-slim',
+        language: 'Python',
+        repoUrl: 'https://github.com/pallets/flask',
+        defaultBranch: 'main',
+      }),
       baseImage: 'python:3.11-slim',
       pythonVersion: '3.11',
       envVars: [{ key: 'FLASK_ENV', value: 'testing', description: 'Testing mode flag' }],
@@ -703,8 +708,10 @@ class RetryTransport(BaseTransport):
             time.sleep(min(delay, 2.0))`,
         },
       ],
-      solveScript: `#!/usr/bin/env bash
-pytest -v tests/test_retry_transport.py`,
+      solveScript: buildHarborSolveScript(
+        'Python',
+        'pytest -v tests/test_retry_transport.py'
+      ),
     },
     tests: [
       {
@@ -725,7 +732,12 @@ pytest -v tests/test_retry_transport.py`,
       },
     ],
     environment: {
-      dockerfile: 'FROM python:3.11-slim\nWORKDIR /app\nCOPY . .\nRUN pip install -e . pytest',
+      dockerfile: buildRepoDockerfile({
+        baseImage: 'python:3.11-slim',
+        language: 'Python',
+        repoUrl: 'https://github.com/encode/httpx',
+        defaultBranch: 'master',
+      }),
       baseImage: 'python:3.11-slim',
       pythonVersion: '3.11',
       envVars: [],
@@ -800,7 +812,7 @@ pytest -v tests/test_retry_transport.py`,
 }`,
         },
       ],
-      solveScript: '#!/usr/bin/env bash\nnpm test',
+      solveScript: buildHarborSolveScript('TypeScript', 'npm test'),
     },
     tests: [
       {
@@ -821,7 +833,12 @@ pytest -v tests/test_retry_transport.py`,
       },
     ],
     environment: {
-      dockerfile: 'FROM node:20-alpine\nWORKDIR /app\nCOPY . .\nRUN npm ci',
+      dockerfile: buildRepoDockerfile({
+        baseImage: 'node:20-alpine',
+        language: 'TypeScript',
+        repoUrl: 'https://github.com/acme-infra/edge-auth-gateway',
+        defaultBranch: 'main',
+      }),
       baseImage: 'node:20-alpine',
       pythonVersion: 'N/A',
       envVars: [{ key: 'STRICT_JTI', value: 'true', description: 'Require jti claim' }],
@@ -898,7 +915,7 @@ class JsonRequestFormatter(logging.Formatter):
         return json.dumps(payload)`,
         },
       ],
-      solveScript: '#!/usr/bin/env bash\npytest -v tests/test_logging.py',
+      solveScript: buildHarborSolveScript('Python', 'pytest -v tests/test_logging.py'),
     },
     tests: [
       {
@@ -911,7 +928,12 @@ class JsonRequestFormatter(logging.Formatter):
       },
     ],
     environment: {
-      dockerfile: 'FROM python:3.11-slim\nWORKDIR /app\nCOPY . .\nRUN pip install -e . pytest',
+      dockerfile: buildRepoDockerfile({
+        baseImage: 'python:3.11-slim',
+        language: 'Python',
+        repoUrl: 'https://github.com/pallets/flask',
+        defaultBranch: 'main',
+      }),
       baseImage: 'python:3.11-slim',
       pythonVersion: '3.11',
       envVars: [],
@@ -949,6 +971,7 @@ export const INITIAL_VALIDATION_RUNS: ValidationRun[] = [
     taskId: 'prk-flask-etag-01',
     taskTitle: 'Conditional ETag Caching Decorator',
     repositoryName: 'pallets/flask',
+    workspaceId: 'ws-core',
     startedAt: '2026-12-05T19:14:22.000Z',
     durationMs: 7420,
     environmentLabel: 'Simulated Python 3.11 Container',
@@ -1069,6 +1092,7 @@ export const INITIAL_VALIDATION_RUNS: ValidationRun[] = [
     taskId: 'prk-httpx-retry-01',
     taskTitle: 'Jittered Exponential Retry Transport Hook',
     repositoryName: 'encode/httpx',
+    workspaceId: 'ws-core',
     startedAt: '2026-12-04T16:52:10.000Z',
     durationMs: 6180,
     environmentLabel: 'Simulated Python 3.11 Container',
@@ -1101,6 +1125,7 @@ export const INITIAL_VALIDATION_RUNS: ValidationRun[] = [
     taskId: 'prk-gateway-revoke-01',
     taskTitle: 'Distributed JWT Revocation Check',
     repositoryName: 'acme-infra/edge-auth-gateway',
+    workspaceId: 'ws-sec',
     startedAt: '2026-12-03T15:35:00.000Z',
     durationMs: 5120,
     environmentLabel: 'Simulated Node 20 Alpine Container',
@@ -1136,6 +1161,7 @@ export const INITIAL_EXPORTS: ExportRecord[] = [
     id: 'exp-01',
     taskId: 'prk-flask-etag-01',
     taskTitle: 'Conditional ETag Caching Decorator',
+    workspaceId: 'ws-core',
     fileName: 'prk-flask-etag-01-harbor.zip',
     exportedAt: '2026-12-05T19:20:00.000Z',
     sizeLabel: '14.2 KB',
@@ -1146,6 +1172,7 @@ export const INITIAL_EXPORTS: ExportRecord[] = [
 export const INITIAL_ACTIVITIES: ActivityEvent[] = [
   {
     id: 'act-1',
+    workspaceId: 'ws-core',
     type: 'validation',
     title: 'Validated Conditional ETag Caching Decorator',
     subtitle: 'pallets/flask · 18/18 checks passed (Simulated)',
@@ -1155,6 +1182,7 @@ export const INITIAL_ACTIVITIES: ActivityEvent[] = [
   },
   {
     id: 'act-2',
+    workspaceId: 'ws-core',
     type: 'generation',
     title: 'Generated Structured JSON Logging Formatter',
     subtitle: 'pallets/flask · Pending validation',
@@ -1164,6 +1192,7 @@ export const INITIAL_ACTIVITIES: ActivityEvent[] = [
   },
   {
     id: 'act-3',
+    workspaceId: 'ws-core',
     type: 'export',
     title: 'Exported Harbor package prk-flask-etag-01-harbor.zip',
     subtitle: 'Structurally Prepared · task.toml v1.0',
@@ -1173,6 +1202,7 @@ export const INITIAL_ACTIVITIES: ActivityEvent[] = [
   },
   {
     id: 'act-4',
+    workspaceId: 'ws-sec',
     type: 'validation',
     title: 'Negative Testing failed on Distributed JWT Revocation Check',
     subtitle: 'acme-infra/edge-auth-gateway · Mutant bypass detected',
@@ -1263,6 +1293,7 @@ export const INITIAL_INTEGRATIONS: IntegrationConfig[] = [
 export const INITIAL_NOTIFICATIONS: NotificationItem[] = [
   {
     id: 'notif-1',
+    workspaceId: 'ws-core',
     title: 'Sample Repository Ready',
     description: 'Connect Student Management System in Repository Explorer to test the full workflow.',
     timestamp: 'Just now',
@@ -1271,6 +1302,7 @@ export const INITIAL_NOTIFICATIONS: NotificationItem[] = [
   },
   {
     id: 'notif-2',
+    workspaceId: 'ws-sec',
     title: 'Validation Failed: JWT Revocation Check',
     description: 'Negative testing caught a missing JTI claim check in prk-gateway-revoke-01.',
     timestamp: '2 days ago',
@@ -1279,6 +1311,7 @@ export const INITIAL_NOTIFICATIONS: NotificationItem[] = [
   },
   {
     id: 'notif-3',
+    workspaceId: 'ws-core',
     title: 'Harbor ZIP Exported',
     description: 'prk-flask-etag-01-harbor.zip structurally validated and downloaded.',
     timestamp: '1 day ago',
