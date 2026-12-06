@@ -263,7 +263,9 @@ export function RepositoryExplorerPage() {
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[#737B87]">
                   <span>
-                    {selectedRepo.analysisMode === 'live_github_metadata'
+                    {selectedRepo.analysisMode === 'live_github_repository'
+                      ? 'Live GitHub Repository Snapshot'
+                      : selectedRepo.analysisMode === 'live_github_metadata'
                       ? 'Live GitHub Metadata + Simulated AST'
                       : 'Simulated Repository Sandbox'}
                   </span>
@@ -295,7 +297,7 @@ export function RepositoryExplorerPage() {
                 <button
                   type="button"
                   onClick={handleAnalyzeRepository}
-                  disabled={analyzing}
+                  disabled={analyzing || selectedRepo.analysisMode === 'live_github_repository'}
                   className="px-4 py-2.5 inline-flex items-center gap-2 text-xs font-semibold text-white bg-[#3156D8] hover:bg-[#2746B5] disabled:opacity-60 rounded-md transition-colors whitespace-nowrap"
                 >
                   {analyzing ? (
@@ -303,7 +305,7 @@ export function RepositoryExplorerPage() {
                   ) : (
                     <Play className="w-4 h-4" />
                   )}
-                  <span>{analyzing ? 'Analyzing Repository...' : 'Analyze Repository'}</span>
+                  <span>{analyzing ? 'Analyzing Repository...' : selectedRepo.analysisMode === 'live_github_repository' ? 'Deep Analysis — Next Phase' : 'Analyze Repository'}</span>
                 </button>
               </div>
             </div>
@@ -313,7 +315,7 @@ export function RepositoryExplorerPage() {
               <div className="mt-5 pt-5 border-t border-[#E7EAF0]">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-xs font-semibold text-[#17202A]">
-                    Repository Analysis Pipeline {selectedRepo.analysisMode === 'simulated_sandbox' ? '(Simulated)' : '(Metadata + Simulated AST)'}
+                    Repository Analysis Pipeline (Demo workflow)
                   </span>
                   <span className="text-xs font-mono text-[#737B87] tabular-nums">
                     {Math.min(analysisStep + (analyzing ? 0 : 1), ANALYSIS_STAGES.length)}/{ANALYSIS_STAGES.length} stages
@@ -626,7 +628,7 @@ export function RepositoryExplorerPage() {
                 Repository Connected — Analysis Pending
               </h3>
               <p className="text-xs text-[#737B87] mt-1 max-w-md mx-auto">
-                Click &ldquo;Analyze Repository&rdquo; above to scan source files, detect dependencies, identify existing features, and uncover feature gap opportunities.
+                The live repository snapshot is connected. Deep code understanding and evidence-based feature-gap discovery will be enabled in the next development phase.
               </p>
             </section>
           )}

@@ -17,7 +17,7 @@ export type GenerationStrategy =
 
 export type ValidationStatus = 'pending' | 'running' | 'passed' | 'failed';
 
-export type RepoAnalysisMode = 'simulated_sandbox' | 'live_github_metadata';
+export type RepoAnalysisMode = 'simulated_sandbox' | 'live_github_metadata' | 'live_github_repository';
 
 export interface RepoFileNode {
   path: string;
